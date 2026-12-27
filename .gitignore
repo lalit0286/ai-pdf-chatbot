@@ -1,0 +1,20 @@
+node_modules/
+dist/
+.next/
+coverage/
+next-env.d.ts
+*.tsbuildinfo
+*.log
+
+# Secrets: only the examples are committed
+.env
+.env.*
+!.env.example
+
+# Uploaded PDFs (used from Phase 4)
+storage/
+
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json

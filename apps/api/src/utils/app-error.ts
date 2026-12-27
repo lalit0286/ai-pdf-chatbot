@@ -1,0 +1,25 @@
+import type { ApiErrorDetail, ErrorCode } from "@pdf-chat/shared";
+
+const STATUS_BY_CODE: Record<ErrorCode, number> = {
+  BAD_REQUEST: 400,
+  VALIDATION_ERROR: 400,
+  NOT_FOUND: 404,
+  PAYLOAD_TOO_LARGE: 413,
+  RATE_LIMITED: 429,
+  INTERNAL_ERROR: 500,
+};
+
+/** An expected failure whose message is safe to show to the client. */
+export class AppError extends Error {
+  readonly status: number;
+
+  constructor(
+    readonly code: ErrorCode,
+    message: string,
+    readonly details?: ApiErrorDetail[],
+  ) {
+    super(message);
+    this.name = "AppError";
+    this.status = STATUS_BY_CODE[code];
+  }
+}
