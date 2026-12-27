@@ -6,7 +6,7 @@
  */
 export { createDatabaseClient, isDatabaseReachable } from "./client";
 export type { DatabaseClient, DatabaseClientOptions, TransactionClient } from "./client";
-export { isPrismaError, PRISMA_ERROR } from "./errors";
+export { isDatabaseUnavailable, isPrismaError, PRISMA_ERROR } from "./errors";
 export { MAX_PAGE_SIZE } from "./pagination";
 export type { Page, PageCursor, PageOptions } from "./pagination";
 

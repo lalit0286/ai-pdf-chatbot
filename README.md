@@ -442,6 +442,8 @@ The recovery sweep is a second safety net, and it also queues the documents uplo
 
 **Idempotent:** a job that runs twice deletes the first run's chunks in the same transaction that inserts its own, so there is always exactly one set. **One at a time:** the queue's `exclusive` policy allows one queued-or-running job per document (a unique index in pg-boss), so a double-clicked **Retry** queues one run.
 
+**Database down:** the worker and the API's queue wait for it, retrying after 1 s and doubling the wait up to 30 s, so starting before PostgreSQL is fine. Meanwhile any request that needs the database answers 503 `SERVICE_UNAVAILABLE` with `Retry-After: 5`, not a 500.
+
 **Recovery sweep:** every 2 minutes the worker queues documents `PENDING` for over a minute or `PROCESSING` for over 30 minutes. The one-job-per-document rule makes this harmless when a job already exists.
 
 ### Extraction

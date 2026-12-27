@@ -128,3 +128,20 @@ describe("CORS and security headers", () => {
     expect(res.headers["x-powered-by"]).toBeUndefined();
   });
 });
+
+describe("when the database is down", () => {
+  it("answers 503 with Retry-After, not 500, and says nothing technical", async () => {
+    const res = await request(buildApp())
+      .post("/api/auth/register")
+      .set("Origin", "http://localhost:3000")
+      .send({ name: "Ann", email: "ann@example.test", password: "correct horse battery staple" });
+    expect(res.status).toBe(503);
+    expect(res.headers["retry-after"]).toBe("5");
+    const { error } = apiErrorResponseSchema.parse(res.body);
+    expect(error).toMatchObject({
+      code: "SERVICE_UNAVAILABLE",
+      message: "The service is temporarily unavailable. Please try again in a moment.",
+    });
+    expect(JSON.stringify(res.body)).not.toMatch(/127\.0\.0\.1|P1001|prisma|postgres/i);
+  });
+});

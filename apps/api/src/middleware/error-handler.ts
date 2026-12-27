@@ -1,3 +1,4 @@
+import { isDatabaseUnavailable } from "@pdf-chat/database";
 import type { ApiErrorResponse } from "@pdf-chat/shared";
 import type { ErrorRequestHandler, RequestHandler } from "express";
 import { ZodError } from "zod";
@@ -25,8 +26,21 @@ function toAppError(error: unknown): AppError {
     }
   }
 
+  // The database is down or refuses us: not a bug in the request, and it
+  // may work again in a moment, so 503 rather than 500.
+  if (isDatabaseUnavailable(error)) return databaseUnavailable();
+
   return new AppError("INTERNAL_ERROR", "Something went wrong on our side.");
 }
+
+const databaseUnavailable = () =>
+  new AppError(
+    "SERVICE_UNAVAILABLE",
+    "The service is temporarily unavailable. Please try again in a moment.",
+  );
+
+/** How long a client should wait before trying again after a 503, in seconds. */
+const RETRY_AFTER_SECONDS = 5;
 
 /**
  * Prisma error messages can quote the query's arguments, which may include a
@@ -60,6 +74,7 @@ export const errorHandler: ErrorRequestHandler = (error: unknown, req, res, next
     return;
   }
 
+  if (appError.status === 503) res.set("Retry-After", String(RETRY_AFTER_SECONDS));
   const body: ApiErrorResponse = {
     error: {
       code: appError.code,
