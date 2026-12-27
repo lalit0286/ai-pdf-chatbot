@@ -1,4 +1,5 @@
 import { ThemeToggle } from "@/components/theme-toggle";
+import { HomeActions } from "@/features/auth/home-actions";
 import { ApiStatus } from "@/features/system/api-status";
 
 export default function HomePage() {
@@ -19,8 +20,9 @@ export default function HomePage() {
             behind the answer.
           </h1>
           <p className="text-muted-foreground max-w-xl text-lg text-pretty">
-            The workspace is set up. Accounts, uploads and chat arrive in the next phases.
+            Accounts work. PDF uploads and chat arrive in the next phases.
           </p>
+          <HomeActions />
         </div>
         <ApiStatus />
       </main>

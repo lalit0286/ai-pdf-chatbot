@@ -6,8 +6,9 @@ import request from "supertest";
 import { afterAll, describe, expect, it } from "vitest";
 import { createApp } from "../../app";
 import { loadEnv } from "../../config/env";
+import { BASE_TEST_ENV } from "../../test/test-env";
 
-const env = loadEnv({ NODE_ENV: "test", DATABASE_URL: resolveTestDatabaseUrl(process.env) });
+const env = loadEnv({ ...BASE_TEST_ENV, DATABASE_URL: resolveTestDatabaseUrl(process.env) });
 const db = createDatabaseClient(env.DATABASE_URL);
 const app = createApp({ env, logger: pino({ level: "silent" }), db });
 

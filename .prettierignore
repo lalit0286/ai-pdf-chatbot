@@ -1,6 +1,9 @@
 pnpm-lock.yaml
 dist
 .next
+.next-e2e
+test-results
+playwright-report
 coverage
 next-env.d.ts
 packages/database/src/generated

@@ -8,13 +8,14 @@ import request from "supertest";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApp } from "../../app";
 import { loadEnv } from "../../config/env";
+import { BASE_TEST_ENV } from "../../test/test-env";
 
 const logger = pino({ level: "silent" });
 const clients: DatabaseClient[] = [];
 
 function buildApp(databaseUrl: string, readyTimeoutMs = 2_000) {
   const env = loadEnv({
-    NODE_ENV: "test",
+    ...BASE_TEST_ENV,
     DATABASE_URL: databaseUrl,
     DATABASE_READY_TIMEOUT_MS: String(readyTimeoutMs),
   });

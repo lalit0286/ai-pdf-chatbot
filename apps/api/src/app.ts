@@ -7,6 +7,10 @@ import type { Env } from "./config/env";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler";
 import { generalRateLimit } from "./middleware/rate-limit";
 import { requestLogger } from "./middleware/request-logger";
+import { createAccessTokens } from "./modules/auth/access-tokens";
+import { authRouter } from "./modules/auth/auth.routes";
+import { createAuthService } from "./modules/auth/auth.service";
+import { createRefreshCookie } from "./modules/auth/refresh-tokens";
 import { healthRouter } from "./modules/health/health.routes";
 
 export interface AppDependencies {
@@ -40,7 +44,14 @@ export function createApp({ env, logger, db }: AppDependencies): Express {
   app.use(generalRateLimit(env));
   app.use(express.json({ limit: "100kb" }));
 
-  // Feature routers (auth, documents, conversations, ai) mount here.
+  const accessTokens = createAccessTokens(env);
+  const auth = createAuthService({ db, env, logger, accessTokens });
+  app.use(
+    "/api/auth",
+    authRouter({ env, auth, accessTokens, refreshCookie: createRefreshCookie(env) }),
+  );
+
+  // Feature routers (documents, conversations, ai) mount here, behind requireAuth.
 
   app.use(notFoundHandler);
   app.use(errorHandler);

@@ -109,3 +109,39 @@ export async function prepareTestDatabase(url: string): Promise<void> {
 export async function resetDatabase(db: DatabaseClient): Promise<void> {
   await db.$executeRaw`TRUNCATE TABLE "users" CASCADE`;
 }
+
+/**
+ * Locks one refresh-token row from a separate connection, so that requests
+ * started meanwhile queue up behind the lock and then run truly at the same
+ * time. Without it, "simultaneous" requests often run one after another and
+ * a race goes unnoticed. Call the returned function to release the lock.
+ */
+export async function holdRefreshTokenLock(
+  url: string,
+  tokenHash: string,
+): Promise<() => Promise<void>> {
+  const client = new pg.Client({ connectionString: url });
+  await client.connect();
+  await client.query("BEGIN");
+  const { rowCount } = await client.query(
+    "SELECT 1 FROM refresh_tokens WHERE token_hash = $1 FOR UPDATE",
+    [tokenHash],
+  );
+  if (rowCount !== 1) throw new Error("no refresh token with that hash to lock");
+  return async () => {
+    await client.query("COMMIT");
+    await client.end();
+  };
+}
+
+/** Resolves once `count` sessions are waiting for a row lock. */
+export async function waitForLockWaiters(db: DatabaseClient, count: number): Promise<void> {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const [row] = await db.$queryRaw<[{ waiting: bigint }]>`
+      SELECT count(*) AS waiting FROM pg_stat_activity
+      WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+    if (row && Number(row.waiting) >= count) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`expected ${count} sessions waiting for a lock`);
+}

@@ -1,5 +1,15 @@
 import { z } from "zod";
 
+/**
+ * RFC 7518 requires HS256 keys of at least 256 bits: 32 bytes. Length cannot
+ * prove randomness, so the README says to generate it (`openssl rand -base64 48`
+ * gives 384 random bits in 64 characters).
+ */
+export const JWT_SECRET_MIN_LENGTH = 32;
+
+/** The placeholder in .env.example. Fine for local development, refused in production. */
+export const EXAMPLE_JWT_SECRET = "dev-only-insecure-jwt-secret-replace-before-deploying";
+
 /** True for "https://app.example.com", false for wildcards, paths and trailing slashes. */
 function isWebOrigin(value: string): boolean {
   return /^https?:/.test(value) && URL.canParse(value) && new URL(value).origin === value;
@@ -29,13 +39,48 @@ const envSchema = z.object({
   }),
   /** How long GET /api/health/ready waits for the database before answering 503. */
   DATABASE_READY_TIMEOUT_MS: z.coerce.number().int().positive().default(2_000),
+
+  // Authentication. Required, no default: a secret must never fall back silently.
+  JWT_SECRET: z.string().min(JWT_SECRET_MIN_LENGTH, {
+    error: `must be at least ${JWT_SECRET_MIN_LENGTH} characters; generate one with \`openssl rand -base64 48\``,
+  }),
+  JWT_ISSUER: z.string().min(1).default("pdf-chat-api"),
+  JWT_AUDIENCE: z.string().min(1).default("pdf-chat-web"),
+  ACCESS_TOKEN_TTL_SECONDS: z.coerce.number().int().min(5).max(3_600).default(900),
+  REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(14),
+  // Stricter per-IP limits for the auth endpoints, on top of the general one.
+  AUTH_RATE_LIMIT_WINDOW_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(15 * 60_000),
+  LOGIN_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
+  REGISTER_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(5),
+  REFRESH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(60),
+});
+
+const checkedEnvSchema = envSchema.superRefine((env, ctx) => {
+  if (env.NODE_ENV === "production" && env.JWT_SECRET === EXAMPLE_JWT_SECRET) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["JWT_SECRET"],
+      message: "is the value from .env.example; generate a real one for production",
+    });
+  }
+  if (env.ACCESS_TOKEN_TTL_SECONDS >= env.REFRESH_TOKEN_TTL_DAYS * 86_400) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["ACCESS_TOKEN_TTL_SECONDS"],
+      message: "must be shorter than REFRESH_TOKEN_TTL_DAYS",
+    });
+  }
 });
 
 export type Env = z.infer<typeof envSchema>;
 
 /** Parses configuration once at startup, reporting every problem at the same time. */
 export function loadEnv(source: Record<string, string | undefined>): Env {
-  const result = envSchema.safeParse(source);
+  const result = checkedEnvSchema.safeParse(source);
   if (!result.success) {
     // Names and reasons only: values could be secrets.
     const problems = result.error.issues.map(

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { isPrismaError, PRISMA_ERROR } from "../src/errors";
 import { createTestDocument, createUser, useTestDatabase } from "./helpers";
@@ -45,7 +46,11 @@ describe("unique constraints", () => {
   it("rejects a duplicate refresh token hash, even for another user", async () => {
     const alice = await createUser(db);
     const bob = await createUser(db);
-    const token = { tokenHash: "sha256-abc", expiresAt: new Date(Date.now() + 60_000) };
+    const token = {
+      tokenHash: "sha256-abc",
+      familyId: randomUUID(),
+      expiresAt: new Date(Date.now() + 60_000),
+    };
 
     await db.refreshToken.create({ data: { ...token, userId: alice.id } });
     await expectUniqueViolation(db.refreshToken.create({ data: { ...token, userId: bob.id } }));

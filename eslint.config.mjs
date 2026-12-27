@@ -9,6 +9,9 @@ export default tseslint.config(
     ignores: [
       "**/dist/**",
       "**/.next/**",
+      "**/.next-e2e/**",
+      "**/test-results/**",
+      "**/playwright-report/**",
       "**/coverage/**",
       "**/next-env.d.ts",
       // Prisma client, regenerated on install by packages/database.

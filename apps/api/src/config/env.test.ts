@@ -1,11 +1,14 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { loadEnv } from "./env";
+import { EXAMPLE_JWT_SECRET, loadEnv } from "./env";
 
 const DATABASE_URL = "postgresql://pdf_chat:hunter2@localhost:5432/pdf_chat";
+const JWT_SECRET = "a-random-looking-secret-of-forty-characters";
+const REQUIRED = { DATABASE_URL, JWT_SECRET };
 
 describe("loadEnv", () => {
   it("applies defaults when only the required variables are set", () => {
-    expect(loadEnv({ DATABASE_URL })).toMatchObject({
+    expect(loadEnv(REQUIRED)).toMatchObject({
       NODE_ENV: "development",
       PORT: 4000,
       CORS_ORIGINS: ["http://localhost:3000"],
@@ -16,27 +19,27 @@ describe("loadEnv", () => {
   });
 
   it("requires DATABASE_URL", () => {
-    expect(() => loadEnv({})).toThrow(/DATABASE_URL/);
+    expect(() => loadEnv({ JWT_SECRET })).toThrow(/DATABASE_URL/);
   });
 
   it.each(["mysql://u:hunter2@localhost/db", "not a url", "localhost:5432/pdf_chat"])(
     "rejects %j as DATABASE_URL without echoing it",
     (value) => {
-      const load = () => loadEnv({ DATABASE_URL: value });
+      const load = () => loadEnv({ JWT_SECRET, DATABASE_URL: value });
       expect(load).toThrow(/DATABASE_URL: must be a postgresql:\/\/ connection URL/);
       expect(load).not.toThrow(/hunter2|localhost/);
     },
   );
 
   it("accepts the postgres:// scheme too", () => {
-    expect(loadEnv({ DATABASE_URL: "postgres://u@db.example.com/app" }).DATABASE_URL).toBe(
-      "postgres://u@db.example.com/app",
-    );
+    expect(
+      loadEnv({ JWT_SECRET, DATABASE_URL: "postgres://u@db.example.com/app" }).DATABASE_URL,
+    ).toBe("postgres://u@db.example.com/app");
   });
 
   it("parses a comma-separated origin list", () => {
     const env = loadEnv({
-      DATABASE_URL,
+      ...REQUIRED,
       CORS_ORIGINS: "http://localhost:3000, https://app.example.com",
     });
     expect(env.CORS_ORIGINS).toEqual(["http://localhost:3000", "https://app.example.com"]);
@@ -45,13 +48,56 @@ describe("loadEnv", () => {
   it.each(["*", "https://app.example.com/", "app.example.com", ""])(
     "rejects %j as a CORS origin",
     (value) => {
-      expect(() => loadEnv({ DATABASE_URL, CORS_ORIGINS: value })).toThrow(/CORS_ORIGINS/);
+      expect(() => loadEnv({ ...REQUIRED, CORS_ORIGINS: value })).toThrow(/CORS_ORIGINS/);
     },
   );
 
   it("reports every problem without echoing the values", () => {
-    const load = () => loadEnv({ DATABASE_URL, PORT: "not-a-port", LOG_LEVEL: "shouty" });
+    const load = () => loadEnv({ ...REQUIRED, PORT: "not-a-port", LOG_LEVEL: "shouty" });
     expect(load).toThrow(/PORT[\s\S]*LOG_LEVEL/);
     expect(load).not.toThrow(/not-a-port|shouty/);
+  });
+
+  describe("authentication settings", () => {
+    it("applies token defaults: 15-minute access, 14-day refresh", () => {
+      expect(loadEnv(REQUIRED)).toMatchObject({
+        ACCESS_TOKEN_TTL_SECONDS: 900,
+        REFRESH_TOKEN_TTL_DAYS: 14,
+        JWT_ISSUER: "pdf-chat-api",
+        JWT_AUDIENCE: "pdf-chat-web",
+      });
+    });
+
+    it("requires JWT_SECRET", () => {
+      expect(() => loadEnv({ DATABASE_URL })).toThrow(/JWT_SECRET/);
+    });
+
+    it("rejects a short secret without echoing it", () => {
+      const load = () => loadEnv({ DATABASE_URL, JWT_SECRET: "shortsecret123" });
+      expect(load).toThrow(/JWT_SECRET: must be at least 32 characters/);
+      expect(load).not.toThrow(/shortsecret123/);
+    });
+
+    it("refuses exactly the placeholder that .env.example ships", () => {
+      const example = readFileSync(new URL("../../../../.env.example", import.meta.url), "utf8");
+      expect(example).toContain(`\nJWT_SECRET=${EXAMPLE_JWT_SECRET}\n`);
+    });
+
+    it("allows the example secret in development but not in production", () => {
+      expect(loadEnv({ DATABASE_URL, JWT_SECRET: EXAMPLE_JWT_SECRET }).JWT_SECRET).toBe(
+        EXAMPLE_JWT_SECRET,
+      );
+      expect(() =>
+        loadEnv({ DATABASE_URL, JWT_SECRET: EXAMPLE_JWT_SECRET, NODE_ENV: "production" }),
+      ).toThrow(/JWT_SECRET: is the value from .env.example/);
+    });
+
+    it.each([
+      ["an access lifetime over an hour", { ACCESS_TOKEN_TTL_SECONDS: "3601" }],
+      ["a zero access lifetime", { ACCESS_TOKEN_TTL_SECONDS: "0" }],
+      ["a refresh lifetime over 90 days", { REFRESH_TOKEN_TTL_DAYS: "91" }],
+    ])("rejects %s", (_label, overrides) => {
+      expect(() => loadEnv({ ...REQUIRED, ...overrides })).toThrow(/TOKEN_TTL/);
+    });
   });
 });

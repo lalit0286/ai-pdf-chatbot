@@ -23,3 +23,5 @@ export type {
 
 export * from "./repositories/conversations";
 export * from "./repositories/documents";
+export * from "./repositories/refresh-tokens";
+export * from "./repositories/users";

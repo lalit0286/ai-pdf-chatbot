@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { DatabaseClient } from "../src/client";
 import { addMessage, createConversation } from "../src/repositories/conversations";
@@ -25,7 +26,12 @@ async function createGraph(db: DatabaseClient) {
   if (!conversation) throw new Error("conversation was not created");
   await addMessage(db, user.id, conversation.id, { role: "USER", content: "Hi" });
   await db.refreshToken.create({
-    data: { userId: user.id, tokenHash: `hash-${user.id}`, expiresAt: new Date() },
+    data: {
+      userId: user.id,
+      familyId: randomUUID(),
+      tokenHash: `hash-${user.id}`,
+      expiresAt: new Date(),
+    },
   });
   return { user, document, conversation };
 }

@@ -175,9 +175,14 @@ model Message {
 model RefreshToken {
   id        String    @id @default(uuid(7)) @db.Uuid
   userId    String    @map("user_id") @db.Uuid
+  /// One login. Every token rotated from it shares the family, so reuse of
+  /// any revoked token can revoke the whole login at once.
+  familyId  String    @map("family_id") @db.Uuid
   /// SHA-256 of the token. The token itself is never stored.
   tokenHash String    @unique @map("token_hash")
   expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  /// Set on rotation, logout or reuse detection. Revoked rows are kept until
+  /// they expire: presenting one is how reuse is detected.
   revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
@@ -185,5 +190,9 @@ model RefreshToken {
 
   /// "Revoke all sessions of this user" and the foreign key.
   @@index([userId])
+  /// "Revoke this login" on reuse detection and logout.
+  @@index([familyId])
+  /// The periodic DELETE of expired tokens.
+  @@index([expiresAt])
   @@map("refresh_tokens")
 }

@@ -3,6 +3,7 @@ import { createDatabaseClient, isDatabaseReachable } from "@pdf-chat/database";
 import { createApp } from "./app";
 import { loadEnv, type Env } from "./config/env";
 import { createLogger } from "./config/logger";
+import { startTokenCleanup } from "./modules/auth/token-cleanup";
 import { closeServer } from "./utils/close-server";
 
 function loadEnvOrExit(): Env {
@@ -21,6 +22,7 @@ const logger = createLogger(env);
 // /api/health/ready reports 503 until it is reachable.
 const db = createDatabaseClient(env.DATABASE_URL);
 const server = createServer(createApp({ env, logger, db }));
+const stopTokenCleanup = startTokenCleanup({ db, logger });
 
 server.on("error", (error) => {
   // For example EADDRINUSE. Setting exitCode lets the log line flush first.
@@ -44,6 +46,7 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info({ signal }, "shutting down");
+  stopTokenCleanup();
   try {
     // Open requests finish first, so none loses its database connection mid-query.
     const { drained } = await closeServer(server, env.SHUTDOWN_TIMEOUT_MS);

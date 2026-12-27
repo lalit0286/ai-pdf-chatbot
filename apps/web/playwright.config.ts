@@ -1,0 +1,75 @@
+// Browser tests for the auth flows: a real API, a real database and a
+// production build of the web app. Run with `pnpm test:e2e` from the root.
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { defineConfig, devices } from "@playwright/test";
+
+const rootEnv = fileURLToPath(new URL("../../.env", import.meta.url));
+// Tooling, not runtime: TEST_DATABASE_URL and DATABASE_URL come from the root
+// .env. Variables already set in the shell win.
+if (existsSync(rootEnv)) process.loadEnvFile(rootEnv);
+
+const API_PORT = Number(process.env["E2E_API_PORT"] ?? 4100);
+const WEB_PORT = Number(process.env["E2E_WEB_PORT"] ?? 3100);
+export const API_URL = `http://localhost:${API_PORT}`;
+export const WEB_URL = `http://localhost:${WEB_PORT}`;
+/** Short, so a test can wait for an access token to expire. */
+export const ACCESS_TOKEN_TTL_SECONDS = 5;
+/** How long until the API rejects it: the lifetime plus its 5-second clock tolerance. */
+export const ACCESS_TOKEN_REJECTED_AFTER_MS = (ACCESS_TOKEN_TTL_SECONDS + 5 + 1) * 1000;
+
+export default defineConfig({
+  testDir: "e2e",
+  globalSetup: "./e2e/global-setup.ts",
+  globalTeardown: "./e2e/global-teardown.ts",
+  // Tests share one API whose rate limits are raised, but each uses its own account.
+  fullyParallel: false,
+  workers: 1,
+  timeout: 60_000,
+  reporter: [["list"]],
+  use: {
+    baseURL: WEB_URL,
+    trace: "retain-on-failure",
+    // E2E_BROWSER_CHANNEL=chrome uses an installed Chrome instead of
+    // Playwright's Chromium (`pnpm exec playwright install chromium`).
+    ...devices["Desktop Chrome"],
+    ...(process.env["E2E_BROWSER_CHANNEL"] && { channel: process.env["E2E_BROWSER_CHANNEL"] }),
+  },
+  webServer: [
+    {
+      command: "pnpm --filter @pdf-chat/api exec tsx src/server.ts",
+      url: `${API_URL}/api/health/ready`,
+      reuseExistingServer: false,
+      timeout: 60_000,
+      env: {
+        ...process.env,
+        NODE_ENV: "test",
+        PORT: String(API_PORT),
+        LOG_LEVEL: "warn",
+        DATABASE_URL: process.env["TEST_DATABASE_URL"] ?? "",
+        CORS_ORIGINS: WEB_URL,
+        JWT_SECRET: "e2e-only-jwt-secret-with-at-least-32-characters",
+        ACCESS_TOKEN_TTL_SECONDS: String(ACCESS_TOKEN_TTL_SECONDS),
+        RATE_LIMIT_MAX: "100000",
+        LOGIN_RATE_LIMIT_MAX: "1000",
+        REGISTER_RATE_LIMIT_MAX: "1000",
+        REFRESH_RATE_LIMIT_MAX: "1000",
+      },
+    },
+    {
+      // Its own build directory, so the regular build and a running
+      // `next dev` are left alone. NEXT_PUBLIC_API_URL is baked in at build.
+      command: `pnpm exec next build && pnpm exec next start --port ${WEB_PORT}`,
+      url: WEB_URL,
+      reuseExistingServer: false,
+      timeout: 240_000,
+      env: {
+        ...process.env,
+        // The root .env says development; a production build must say production.
+        NODE_ENV: "production",
+        NEXT_DIST_DIR: ".next-e2e",
+        NEXT_PUBLIC_API_URL: API_URL,
+      },
+    },
+  ],
+});

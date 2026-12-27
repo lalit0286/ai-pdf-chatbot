@@ -2,7 +2,7 @@
 
 Upload PDFs, ask questions, and get streamed answers that cite the passages they came from.
 
-**Status: Phase 2 of 12.** The monorepo, API and web shells, PostgreSQL schema, migrations and ownership-scoped data access work. There are no accounts, uploads or AI features yet.
+**Status: Phase 3 of 12.** Accounts work: registration, login, sessions that survive reloads, and logout across tabs, on top of the PostgreSQL schema and ownership-scoped data access. There are no uploads or AI features yet.
 
 ## Requirements
 
@@ -22,9 +22,9 @@ pnpm db:deploy   # applies the migrations
 pnpm dev         # web on http://localhost:3000, API on http://localhost:4000
 ```
 
-Open http://localhost:3000. It should say **API connected**. Stop the API and the page switches to an error within about 10 seconds. http://localhost:4000/api/health/ready answers 200 when the database is reachable and 503 when it is not.
+Open http://localhost:3000. It should say **API connected** and offer **Create an account**. After registering you land on `/dashboard`. Stop the API and the page switches to an error within about 10 seconds. http://localhost:4000/api/health/ready answers 200 when the database is reachable and 503 when it is not.
 
-**Upgrading from Phase 1?** Your `.env` predates the database settings, and the API now refuses to start without `DATABASE_URL`. Run `pnpm setup:env`: it lists the variables your file is missing. Copy them from `.env.example`.
+**Upgrading from an earlier phase?** Your `.env` predates the new settings, and the API refuses to start without `DATABASE_URL` and `JWT_SECRET`. Run `pnpm setup:env`: it lists the variables your file is missing. Copy them from `.env.example`, then run `pnpm db:deploy` for the new migration.
 
 ## Commands
 
@@ -35,6 +35,7 @@ Open http://localhost:3000. It should say **API connected**. Stop the API and th
 | `pnpm check`                  | Formatting, lint, types and unit tests |
 | `pnpm test`                   | Unit tests only (no database needed)   |
 | `pnpm test:db`                | Integration tests against PostgreSQL   |
+| `pnpm test:e2e`               | Browser tests (see below)              |
 | `pnpm build` / `pnpm start`   | Builds and runs the production bundles |
 | `pnpm format`                 | Formats the code                       |
 | `pnpm db:up` / `pnpm db:down` | Starts / stops the Docker database     |
@@ -61,7 +62,7 @@ Workspace packages export TypeScript source, so there is no package build step. 
 
 ```
 request ID + logging → security headers → CORS → /api/health, /api/health/ready
-  → rate limit → JSON body → feature routes → 404 → error handler
+  → rate limit → JSON body → /api/auth → feature routes → 404 → error handler
 ```
 
 - `GET /api/health` is the **liveness** check. It makes no database call, so a database outage never gets the API restarted.
@@ -139,6 +140,8 @@ Linking documents to a conversation is all or nothing: if the conversation or an
 | `conversation_documents (document_id)`                                           | Cascades when a document is deleted                  |
 | `documents (id, user_id)`, `conversations (id, user_id)` unique                  | Ownership lookups and the composite foreign keys     |
 | `refresh_tokens (user_id)`                                                       | Revoking all of a user's sessions                    |
+| `refresh_tokens (family_id)`                                                     | Revoking one login on logout or reuse detection      |
+| `refresh_tokens (expires_at)`                                                    | The hourly deletion of expired tokens                |
 | `users (email)`, `documents (storage_key)`, `refresh_tokens (token_hash)` unique | Lookups by those values; no duplicates               |
 
 PostgreSQL does not index foreign keys by itself. Every foreign key above is the leading column of some index, so cascading deletes never scan a whole table. The `id` in the list indexes is a tie-breaker: rows created in the same millisecond still have a stable order across pages.
@@ -180,6 +183,96 @@ The default `.env` URLs then work as they are. `CREATEDB` lets `db:migrate` crea
 
 On start the tests create the database if it is missing and apply the migrations with `prisma migrate deploy`. They cover unique constraints, cascade deletes, cross-user reads, updates, deletes and links, and the readiness endpoint with the database up. The "database down" readiness cases need no database and run in `pnpm test`.
 
+## Authentication
+
+### Endpoints
+
+| Endpoint                  | Auth           | Origin check | Rate limit (per 15 min)               | Result                                  |
+| ------------------------- | -------------- | ------------ | ------------------------------------- | --------------------------------------- |
+| `POST /api/auth/register` | none           | yes          | 5 per IP                              | 201, session; 409 `CONFLICT` if taken   |
+| `POST /api/auth/login`    | none           | yes          | 10 failures per IP and 10 per account | 200, session; 401 `INVALID_CREDENTIALS` |
+| `POST /api/auth/refresh`  | refresh cookie | yes          | 60 per IP                             | 200, new session; 401 `UNAUTHORIZED`    |
+| `POST /api/auth/logout`   | refresh cookie | yes          | general limit                         | 204, always                             |
+| `GET /api/auth/me`        | Bearer token   | no           | general limit                         | 200, `{ user }`; 401 `UNAUTHORIZED`     |
+
+A session response is `{ accessToken, tokenType: "Bearer", expiresIn, user }`. The refresh token is never in a body: it arrives in a cookie. Request and response schemas are in `packages/shared/src/schemas/auth.ts`.
+
+### Tokens
+
+|           | Access token                                                                 | Refresh token                                                                                       |
+| --------- | ---------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Format    | JWT, HS256 (jose); algorithm, issuer, audience, type and expiry are verified | 32 random bytes; the database stores only its SHA-256                                               |
+| Lifetime  | 15 minutes (`ACCESS_TOKEN_TTL_SECONDS`)                                      | 14 days, renewed by each refresh (`REFRESH_TOKEN_TTL_DAYS`)                                         |
+| Stored in | JavaScript memory of the open tab only                                       | `HttpOnly; SameSite=Strict; Path=/api/auth` cookie, `Secure` and `__Secure-` prefixed in production |
+| Sent as   | `Authorization: Bearer …`                                                    | the browser attaches the cookie to `/api/auth` requests only                                        |
+
+Handlers behind `requireAuth` get the user ID from `currentUserId(req)`, which reads the verified token. A user ID in a body, query or URL is never trusted.
+
+### Rotation and reuse detection
+
+Each login starts a token _family_. Every refresh revokes the presented token and issues its successor in one transaction: a conditional `UPDATE … WHERE revoked_at IS NULL` locks the row, so of two simultaneous refreshes exactly one succeeds. Presenting a token that was already revoked means two parties hold it, so the whole family is revoked: the attacker and the user are both signed out of that login, and other logins stay signed in.
+
+What a stolen token allows:
+
+- **A refresh token** works until the next refresh by either party. Whoever refreshes second triggers reuse detection and ends the login.
+- **An access token** works until it expires, at most 15 minutes. It cannot be revoked (no server-side lookup), which is why it is short-lived.
+
+Because a legitimate client never sends the same refresh token twice, the web app serializes refreshes: within a tab, parallel 401s share one refresh; across tabs, the Web Locks API makes the second tab wait and then use the cookie the first one just received.
+
+### Passwords
+
+Argon2id with the first OWASP configuration (19 MiB, 2 iterations, 1 lane). A login with a hash made under older parameters re-hashes it. Passwords are normalized to NFKC, must be 15 to 128 characters (NIST SP 800-63B-4 for passwords without a second factor), and have no composition rules. An unknown email is verified against a dummy hash, so it takes as long as a wrong password and gets the same error.
+
+Emails are trimmed and lower-cased by the shared schema before storage and lookup, and a database constraint rejects anything else.
+
+### XSS and CSRF
+
+- **XSS.** Neither token is in `localStorage`, `sessionStorage` or a script-readable cookie. Script injected into the page could still use the in-memory access token, and call `/refresh` while the page is open: no browser token scheme survives XSS. The defences are React's escaping, no `dangerouslySetInnerHTML`, and a Content Security Policy in Phase 11.
+- **CSRF.** The access token is a header, which a forged request cannot add. The cookie endpoints are protected by `SameSite=Strict`, an `Origin` check against `CORS_ORIGINS` (which also covers other origins on the same site, which SameSite does not), and JSON bodies that require a CORS preflight. Login and registration are checked too, against login CSRF.
+
+**Deployment constraint:** the web app and the API must be on the same site (for example `app.example.com` and `api.example.com`), or `SameSite=Strict` keeps the cookie from being sent.
+
+### The JWT secret
+
+`JWT_SECRET` must be at least 32 characters. The placeholder in `.env.example` works locally and is refused when `NODE_ENV=production`. Generate a real one:
+
+```bash
+openssl rand -base64 48
+# or
+node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
+```
+
+Changing it invalidates every access token at once, but nobody is signed out: clients get a 401 and refresh silently, since refresh tokens do not depend on the secret. To sign everyone out, revoke the refresh tokens as well (`UPDATE refresh_tokens SET revoked_at = now()`).
+
+### Expired refresh tokens
+
+The API deletes expired refresh tokens 5 seconds after startup and then hourly (`modules/auth/token-cleanup.ts`). Every instance runs it and the `DELETE` is idempotent. Revoked tokens are kept until they expire, because presenting one is how reuse is detected. A scheduled job can take this over at deployment (Phase 12).
+
+### In the browser
+
+- `/login` and `/register` use React Hook Form with the shared Zod schemas, inline errors tied to their fields with `aria-describedby`, focus on the first invalid field, a form-level `role="alert"`, and `autocomplete` values for password managers.
+- On page load the app calls `/refresh` to restore the session. Until it knows, protected and guest pages show a placeholder, so protected content never flashes and the server-rendered HTML never contains it.
+- Signed-out visitors to a protected page go to `/login?next=…` and come back afterwards. Only internal paths are accepted as `next`. Signed-in users skip `/login` and `/register`.
+- Logout clears the token and the TanStack Query cache, and tells other tabs through a `BroadcastChannel`.
+
+These guards are for the user experience. The API checks the token on every request.
+
+### Known gaps
+
+- No password reset, email verification, social login or multi-factor authentication.
+- Registration reveals whether an email has an account (409). Without email verification this cannot be avoided; the register rate limit slows scanning.
+- No absolute session lifetime: a session used at least every 14 days never expires. No "sign out everywhere" or session list.
+- No check against breached-password lists.
+- The account rate limit lets someone block logins to an account they know for 15 minutes.
+- Rate-limit counters are per process; several API instances need a shared store.
+- After logout, an access token already handed out keeps working until it expires (up to 15 minutes).
+
+### Browser tests
+
+`pnpm test:e2e` runs Playwright against a production build of the web app (port 3100, built into `apps/web/.next-e2e`) and the API (port 4100) on `TEST_DATABASE_URL`, with 5-second access tokens. It does not disturb a running `pnpm dev`. Run `pnpm test:db` once first, which creates the test database. It covers registration, staying signed in across a reload, inline errors, protected-route redirects and return paths, open-redirect protection, logout across tabs, silent recovery from an expired access token, and two tabs refreshing at the same moment.
+
+Playwright's own Chromium needs `pnpm --filter @pdf-chat/web exec playwright install chromium`. To use an installed Chrome instead: `E2E_BROWSER_CHANNEL=chrome pnpm test:e2e`.
+
 ## Adding shadcn/ui components
 
 ```bash
@@ -197,7 +290,7 @@ pnpm dlx shadcn@latest add dialog
 
 1. **Monorepo setup (done)**
 2. **PostgreSQL and Prisma (done)**
-3. Authentication
+3. **Authentication (done)**
 4. PDF upload and storage
 5. PDF extraction and chunking
 6. Embedding providers

@@ -9,6 +9,7 @@ import { createApp } from "./app";
 import { loadEnv } from "./config/env";
 import { errorHandler } from "./middleware/error-handler";
 import { requestLogger } from "./middleware/request-logger";
+import { BASE_TEST_ENV } from "./test/test-env";
 
 const logger = pino({ level: "silent" });
 
@@ -17,7 +18,7 @@ const logger = pino({ level: "silent" });
 const DATABASE_URL = "postgresql://unused:unused@127.0.0.1:1/unused";
 
 function buildApp(overrides: Record<string, string> = {}) {
-  const env = loadEnv({ NODE_ENV: "test", DATABASE_URL, ...overrides });
+  const env = loadEnv({ ...BASE_TEST_ENV, DATABASE_URL, ...overrides });
   return createApp({ env, logger, db: createDatabaseClient(env.DATABASE_URL) });
 }
 

@@ -28,6 +28,18 @@ function toAppError(error: unknown): AppError {
   return new AppError("INTERNAL_ERROR", "Something went wrong on our side.");
 }
 
+/**
+ * Prisma error messages can quote the query's arguments, which may include a
+ * password hash or token hash. Log only their type and code.
+ */
+function loggable(error: unknown): unknown {
+  if (error instanceof Error && error.name.startsWith("PrismaClient")) {
+    const code = "code" in error && typeof error.code === "string" ? error.code : undefined;
+    return { type: error.name, code };
+  }
+  return error;
+}
+
 export const notFoundHandler: RequestHandler = (req, _res, next) => {
   next(new AppError("NOT_FOUND", `No route for ${req.method} ${req.path}`));
 };
@@ -40,7 +52,7 @@ export const errorHandler: ErrorRequestHandler = (error: unknown, req, res, next
   const appError = toAppError(error);
 
   // Log the original: the client only sees a generic message for 5xx.
-  if (appError.status >= 500) req.log.error({ err: error }, "unhandled error");
+  if (appError.status >= 500) req.log.error({ err: loggable(error) }, "unhandled error");
 
   // Too late to send JSON (for example mid-stream), so let Express drop the socket.
   if (res.headersSent) {
