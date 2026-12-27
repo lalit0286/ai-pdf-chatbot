@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
-import { makePdf } from "../../api/src/test/pdf-fixtures";
+import { buildPdf, makePdf, makeTextPdf } from "../../api/src/test/pdf-fixtures";
 import {
   ACCESS_TOKEN_REJECTED_AFTER_MS,
   API_URL,
@@ -20,10 +20,12 @@ async function register(page: Page) {
   await expect(page.getByRole("heading", { name: `Hello, ${name}` })).toBeVisible();
 }
 
+// Enough words to count as a real text layer (a few letters would be
+// rejected as a scanned PDF).
 const pdfFile = (name: string, text = name) => ({
   name,
   mimeType: "application/pdf",
-  buffer: makePdf({ text }),
+  buffer: makePdf({ text: `${text}: a short test document with a few plain words.` }),
 });
 
 const chooseFiles = (page: Page, files: Parameters<Page["setInputFiles"]>[1]) =>
@@ -76,8 +78,10 @@ test("uploads several files, flags the bad ones, pages, searches, previews, down
   const list = documentList(page);
   await expect(list.getByRole("listitem")).toHaveCount(10);
   await expect(page.getByText("11 documents · Page 1 of 2")).toBeVisible();
-  await expect(list.getByText("Uploaded").first()).toBeVisible();
-  await expect(page.getByText("Processing", { exact: true })).toHaveCount(0);
+  // Real statuses: processed in the background, but never claimed to be
+  // "Ready" before search exists.
+  await expect(list.getByText("Text extracted").first()).toBeVisible({ timeout: 30_000 });
+  await expect(list.getByText("Ready", { exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Next" }).click();
   await expect(page).toHaveURL(/[?&]page=2/);
   await expect(list.getByRole("listitem")).toHaveCount(1);
@@ -96,7 +100,10 @@ test("uploads several files, flags the bad ones, pages, searches, previews, down
   await page.getByRole("button", { name: "Clear filters" }).click();
   await expect(list.getByRole("listitem")).toHaveCount(10);
 
-  // Details, preview and download.
+  // Details, preview and download. Found by search: which file is oldest, and
+  // so on page 2, depends on which of the parallel uploads finished first.
+  await page.getByLabel("Search documents by filename").fill("file 03");
+  await expect(list.getByRole("listitem")).toHaveCount(1);
   await list.getByRole("link", { name: /file 03\.pdf/ }).click();
   await expect(page.getByRole("heading", { name: "file 03.pdf" })).toBeVisible();
   const frame = page.getByTitle("Preview of file 03.pdf");
@@ -218,4 +225,53 @@ test("the navigation works on a phone-sized screen", async ({ page }) => {
   await expect(page).toHaveURL(/\/documents$/);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Documents" })).toBeVisible();
+});
+
+test("processes an upload in the background, shows its chunks, and retries a failure", async ({
+  page,
+}) => {
+  await register(page);
+  await page.getByRole("link", { name: "Documents" }).click();
+  await chooseFiles(page, [
+    { name: "guide.pdf", mimeType: "application/pdf", buffer: makeTextPdf(2) },
+    {
+      name: "locked.pdf",
+      mimeType: "application/pdf",
+      buffer: buildPdf({ pages: [{ lines: ["secret"] }], passwordProtected: true }),
+    },
+  ]);
+  await expect(uploadRow(page, "guide.pdf")).toContainText("Uploaded");
+  await expect(uploadRow(page, "locked.pdf")).toContainText("Uploaded");
+
+  // The list follows the statuses by itself while something is processing.
+  const list = documentList(page);
+  const guideRow = list.getByRole("listitem").filter({ hasText: "guide.pdf" });
+  const lockedRow = list.getByRole("listitem").filter({ hasText: "locked.pdf" });
+  await expect(guideRow).toContainText("Text extracted", { timeout: 30_000 });
+  await expect(lockedRow).toContainText("Failed", { timeout: 30_000 });
+  await expect(lockedRow.getByTestId("processing-error")).toHaveText(
+    "This PDF is password-protected. Remove the password, then upload it again.",
+  );
+
+  // Details: page count and the chunks, overlap highlighted.
+  await guideRow.getByRole("link").click();
+  await expect(page.getByRole("heading", { name: "guide.pdf" })).toBeVisible();
+  await expect(page.getByTestId("page-count")).toHaveText("2");
+  const chunks = page.getByRole("list", { name: "Chunks" }).getByRole("listitem");
+  await expect(chunks.first()).toContainText("Page 1 paragraph 1 explains one idea");
+  await expect(chunks.last()).toContainText("Page 2");
+  expect(await chunks.count()).toBeGreaterThan(2);
+  await expect(page.getByTestId("overlap-text").first()).toBeVisible();
+  await expect(page.getByText(/up to 200 characters, 40 overlap/)).toBeVisible();
+
+  // A failure shows its reason; Retry queues it again, and it fails again
+  // for the same reason (the file still has a password).
+  await page.getByRole("link", { name: "Documents", exact: true }).first().click();
+  await lockedRow.getByRole("link").click();
+  await expect(page.getByTestId("processing-error")).toContainText("password-protected");
+  await page.getByRole("button", { name: "Retry" }).dblclick();
+  await expect(page.getByText("“locked.pdf” is queued again").first()).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "Processing failed" })).toBeVisible({
+    timeout: 30_000,
+  });
 });

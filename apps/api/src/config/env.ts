@@ -1,4 +1,9 @@
 import path from "node:path";
+import {
+  DEFAULT_CHUNKING,
+  InvalidChunkingSettingsError,
+  validateChunkingSettings,
+} from "@pdf-chat/ai-core";
 import { z } from "zod";
 
 /**
@@ -98,6 +103,21 @@ const envSchema = z.object({
     .int()
     .positive()
     .default(15 * 60_000),
+
+  // Background processing (the worker process).
+  /** Documents processed at the same time by one worker process. */
+  WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(2),
+  /** Chunk size and overlap, in characters (Unicode code points). */
+  CHUNK_SIZE: z.coerce.number().int().default(DEFAULT_CHUNKING.size),
+  CHUNK_OVERLAP: z.coerce.number().int().default(DEFAULT_CHUNKING.overlap),
+  /** A PDF with more pages is refused without being read. */
+  PDF_MAX_PAGES: z.coerce.number().int().min(1).max(10_000).default(500),
+  /** Wall-clock limit for extracting one PDF. */
+  PDF_EXTRACTION_TIMEOUT_MS: z.coerce.number().int().min(1000).max(1_800_000).default(120_000),
+  /** Most text accepted from one PDF, in characters. */
+  PDF_MAX_TEXT_CHARS: z.coerce.number().int().min(1000).default(5_000_000),
+  /** Heap limit of the separate process that parses one PDF. */
+  PDF_WORKER_MEMORY_MB: z.coerce.number().int().min(192).max(8192).default(512),
 });
 
 const checkedEnvSchema = envSchema.superRefine((env, ctx) => {
@@ -106,6 +126,16 @@ const checkedEnvSchema = envSchema.superRefine((env, ctx) => {
       code: "custom",
       path: ["JWT_SECRET"],
       message: "is the value from .env.example; generate a real one for production",
+    });
+  }
+  try {
+    validateChunkingSettings({ size: env.CHUNK_SIZE, overlap: env.CHUNK_OVERLAP });
+  } catch (error) {
+    if (!(error instanceof InvalidChunkingSettingsError)) throw error;
+    ctx.addIssue({
+      code: "custom",
+      path: [error.field === "size" ? "CHUNK_SIZE" : "CHUNK_OVERLAP"],
+      message: error.message,
     });
   }
   if (env.USER_STORAGE_QUOTA_BYTES < env.UPLOAD_MAX_BYTES) {

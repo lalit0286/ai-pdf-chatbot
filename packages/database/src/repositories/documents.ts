@@ -1,7 +1,7 @@
 // Ownership-scoped access to documents. Every function takes the caller's
 // userId and filters by it in the query itself, so another user's document is
 // indistinguishable from a missing one: both give null.
-import type { DatabaseClient } from "../client";
+import type { DatabaseClient, TransactionClient } from "../client";
 import { nullIfNotFound } from "../errors";
 import type { Document, DocumentStatus } from "../generated/prisma/client";
 import { pageSize, toPage, type Page, type PageOptions } from "../pagination";
@@ -111,12 +111,19 @@ export function createDocumentWithinQuota(
   userId: string,
   input: NewDocument,
   quotaBytes: number,
+  /**
+   * Runs inside the same transaction, after the insert: the caller queues the
+   * processing job here, so the document and its job commit together or not
+   * at all. If it throws, the document is not created.
+   */
+  afterInsert?: (tx: TransactionClient, document: Document) => Promise<void>,
 ): Promise<CreateWithinQuotaResult> {
   return db.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT 1 FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
     const usedBytes = await sumFileSizes(tx, userId);
     if (usedBytes + input.fileSize > quotaBytes) return { status: "quota_exceeded", usedBytes };
     const document = await tx.document.create({ data: { ...input, userId } });
+    await afterInsert?.(tx, document);
     return { status: "created", document };
   });
 }

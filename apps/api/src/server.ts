@@ -3,6 +3,8 @@ import { createDatabaseClient, isDatabaseReachable } from "@pdf-chat/database";
 import { createApp } from "./app";
 import { loadEnv, type Env } from "./config/env";
 import { createLogger } from "./config/logger";
+import { PgBossJobQueue } from "./jobs/pg-boss-queue";
+import { startQueueInBackground } from "./jobs/start-queue";
 import { startTokenCleanup } from "./modules/auth/token-cleanup";
 import { createFileStorage } from "./storage/create-file-storage";
 import { closeServer } from "./utils/close-server";
@@ -28,7 +30,11 @@ const storage = await createFileStorage(env).catch((error: unknown) => {
   logger.fatal({ err: error, dir: env.STORAGE_LOCAL_DIR }, "file storage unavailable");
   process.exit(1);
 });
-const server = createServer(createApp({ env, logger, db, storage }));
+// The API only enqueues jobs (inside the upload transaction); the worker
+// process, `src/worker.ts`, runs them.
+const queue = new PgBossJobQueue({ connectionString: env.DATABASE_URL, logger, role: "api" });
+const stopQueueStart = startQueueInBackground(queue, logger);
+const server = createServer(createApp({ env, logger, db, storage, queue }));
 const stopTokenCleanup = startTokenCleanup({ db, logger });
 
 server.on("error", (error) => {
@@ -57,8 +63,9 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
   try {
     // Open requests finish first, so none loses its database connection mid-query.
     const { drained } = await closeServer(server, env.SHUTDOWN_TIMEOUT_MS);
-    // Job workers will be closed here in later phases.
     logger.info({ drained }, "http server closed");
+    stopQueueStart();
+    await queue.stop({ graceful: false });
   } catch (error) {
     logger.error({ err: error }, "http server failed to close");
     process.exitCode = 1;

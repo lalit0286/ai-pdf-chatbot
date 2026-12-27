@@ -1,8 +1,18 @@
 import { defineConfig } from "tsup";
 
 export default defineConfig({
-  // The cleanup command ships too, so production can run it: node dist/scripts/storage-cleanup.js
-  entry: ["src/server.ts", "src/scripts/storage-cleanup.ts"],
+  // Named entries keep the output paths stable:
+  // - server and worker: the two processes;
+  // - pdfjs-child: the throwaway process one PDF is parsed in, started by the
+  //   worker (and the chunk-pdf tool) from next to their own bundle;
+  // - scripts: commands production can run, e.g. node dist/scripts/storage-cleanup.js
+  entry: {
+    server: "src/server.ts",
+    worker: "src/worker.ts",
+    "pdfjs-child": "src/extraction/pdfjs-child.ts",
+    "scripts/storage-cleanup": "src/scripts/storage-cleanup.ts",
+    "scripts/chunk-pdf": "src/scripts/chunk-pdf.ts",
+  },
   format: "esm",
   target: "node22",
   sourcemap: true,

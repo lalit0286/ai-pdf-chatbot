@@ -8,6 +8,7 @@ import { createApp } from "../../app";
 import { loadEnv } from "../../config/env";
 import { BASE_TEST_ENV } from "../../test/test-env";
 import { createTestStorage } from "../../test/test-storage";
+import { unusedQueue } from "../../test/test-queue";
 
 const testStorage = await createTestStorage();
 const { storage } = testStorage;
@@ -15,7 +16,7 @@ afterAll(() => testStorage.remove());
 
 const env = loadEnv({ ...BASE_TEST_ENV, DATABASE_URL: resolveTestDatabaseUrl(process.env) });
 const db = createDatabaseClient(env.DATABASE_URL);
-const app = createApp({ env, logger: pino({ level: "silent" }), db, storage });
+const app = createApp({ env, logger: pino({ level: "silent" }), db, storage, queue: unusedQueue });
 
 afterAll(() => db.$disconnect());
 

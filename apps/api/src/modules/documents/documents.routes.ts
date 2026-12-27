@@ -1,4 +1,8 @@
-import { documentListQuerySchema, type DocumentResponse } from "@pdf-chat/shared";
+import {
+  chunkListQuerySchema,
+  documentListQuerySchema,
+  type DocumentResponse,
+} from "@pdf-chat/shared";
 import { create as contentDisposition } from "content-disposition";
 import { Router, type Request, type Response } from "express";
 import { pipeline } from "node:stream/promises";
@@ -174,6 +178,29 @@ export function documentsRouter({
       if (res.destroyed || req.destroyed) return;
       throw error;
     }
+  });
+
+  /**
+   * Queues a failed document for another attempt: 202, as the work happens
+   * later. Owner only (404 otherwise); 409 unless it failed. Calling it again
+   * while the document is queued or processing is a harmless 202.
+   */
+  router.post("/:id/retry", async (req, res) => {
+    const body: DocumentResponse = {
+      document: await documents.retry(currentUserId(req), req.params.id, req.log),
+    };
+    res.status(202).json(body);
+  });
+
+  /** The chunks made from the document's text, in order, for its owner. */
+  router.get("/:id/chunks", async (req, res) => {
+    res.json(
+      await documents.chunks(
+        currentUserId(req),
+        req.params.id,
+        chunkListQuerySchema.parse(req.query),
+      ),
+    );
   });
 
   router.delete("/:id", async (req, res) => {

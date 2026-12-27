@@ -17,6 +17,9 @@ async function createGraph(db: DatabaseClient) {
       chunkIndex,
       content: `chunk ${chunkIndex}`,
       pageNumber: 1,
+      startOffset: 0,
+      endOffset: 7,
+      length: 7,
     })),
   });
   const conversation = await createConversation(db, user.id, {

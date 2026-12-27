@@ -1,5 +1,5 @@
-// Browser tests for auth and documents: a real API, a real database and a
-// production build of the web app. Run with `pnpm test:e2e` from the root.
+// Browser tests for auth and documents: a real API, a real worker, a real
+// database and a production build of the web app. Run with `pnpm test:e2e` from the root.
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -23,6 +23,22 @@ export const E2E_UPLOAD_MAX_BYTES = 1024 * 1024;
 export const ACCESS_TOKEN_TTL_SECONDS = 5;
 /** How long until the API rejects it: the lifetime plus its 5-second clock tolerance. */
 export const ACCESS_TOKEN_REJECTED_AFTER_MS = (ACCESS_TOKEN_TTL_SECONDS + 5 + 1) * 1000;
+
+/** Small, so a short test PDF still makes several overlapping chunks. */
+export const E2E_CHUNK_SIZE = 200;
+export const E2E_CHUNK_OVERLAP = 40;
+
+/** What the API and the worker share: the same database, storage and settings. */
+const backendEnv = {
+  ...process.env,
+  NODE_ENV: "test",
+  DATABASE_URL: process.env["TEST_DATABASE_URL"] ?? "",
+  JWT_SECRET: "e2e-only-jwt-secret-with-at-least-32-characters",
+  STORAGE_LOCAL_DIR: E2E_STORAGE_DIR,
+  UPLOAD_MAX_BYTES: String(E2E_UPLOAD_MAX_BYTES),
+  CHUNK_SIZE: String(E2E_CHUNK_SIZE),
+  CHUNK_OVERLAP: String(E2E_CHUNK_OVERLAP),
+};
 
 export default defineConfig({
   testDir: "e2e",
@@ -48,23 +64,27 @@ export default defineConfig({
       reuseExistingServer: false,
       timeout: 60_000,
       env: {
-        ...process.env,
-        NODE_ENV: "test",
+        ...backendEnv,
         PORT: String(API_PORT),
         LOG_LEVEL: "warn",
-        DATABASE_URL: process.env["TEST_DATABASE_URL"] ?? "",
         CORS_ORIGINS: WEB_URL,
-        JWT_SECRET: "e2e-only-jwt-secret-with-at-least-32-characters",
         ACCESS_TOKEN_TTL_SECONDS: String(ACCESS_TOKEN_TTL_SECONDS),
         RATE_LIMIT_MAX: "100000",
         LOGIN_RATE_LIMIT_MAX: "1000",
         REGISTER_RATE_LIMIT_MAX: "1000",
         REFRESH_RATE_LIMIT_MAX: "1000",
         UPLOAD_RATE_LIMIT_MAX: "1000",
-        STORAGE_LOCAL_DIR: E2E_STORAGE_DIR,
-        UPLOAD_MAX_BYTES: String(E2E_UPLOAD_MAX_BYTES),
         USER_STORAGE_QUOTA_BYTES: String(20 * E2E_UPLOAD_MAX_BYTES),
       },
+    },
+    {
+      // The background worker: extracts and chunks what the API queues. It
+      // has no port, so wait for its startup log line instead.
+      command: "pnpm --filter @pdf-chat/api exec tsx src/worker.ts",
+      wait: { stdout: /worker started/ },
+      reuseExistingServer: false,
+      timeout: 60_000,
+      env: { ...backendEnv, LOG_LEVEL: "info" },
     },
     {
       // Its own build directory, so the regular build and a running

@@ -13,6 +13,8 @@ const documentFor = (name: string): DocumentDto => ({
   mimeType: "application/pdf",
   fileSize: 10,
   status: "PENDING",
+  pageCount: null,
+  processingError: null,
   createdAt: "2026-12-27T00:00:00.000Z",
   updatedAt: "2026-12-27T00:00:00.000Z",
 });

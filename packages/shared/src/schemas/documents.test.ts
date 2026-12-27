@@ -27,8 +27,10 @@ describe("documentListQuerySchema", () => {
 });
 
 describe("documents", () => {
-  it("labels the initial status honestly", () => {
-    expect(DOCUMENT_STATUS_LABELS.PENDING).toBe("Uploaded");
+  it("labels statuses honestly: extracted text is not 'ready'", () => {
+    expect(DOCUMENT_STATUS_LABELS.PENDING).toBe("Queued");
+    expect(DOCUMENT_STATUS_LABELS.EXTRACTED).toBe("Text extracted");
+    expect(DOCUMENT_STATUS_LABELS.EXTRACTED).not.toMatch(/ready|processed/i);
   });
 
   it("has no storage key in the API shape", () => {

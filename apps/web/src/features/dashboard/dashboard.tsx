@@ -8,7 +8,11 @@ import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getMe, meQueryKey } from "@/features/auth/get-me";
 import { useSession } from "@/features/auth/session-provider";
-import { documentListKey, listDocuments } from "@/features/documents/documents-api";
+import {
+  documentListKey,
+  listDocuments,
+  pollWhileInProgress,
+} from "@/features/documents/documents-api";
 import { formatBytes, formatDate } from "@/features/documents/format";
 import { StatusBadge } from "@/features/documents/status-badge";
 
@@ -38,6 +42,7 @@ export function Dashboard() {
     queryKey: documentListKey(RECENT),
     queryFn: ({ signal }) => listDocuments(RECENT, signal),
     enabled: session.status === "authenticated",
+    refetchInterval: (query) => pollWhileInProgress(query.state.data?.items),
   });
   // RequireAuth renders this only for a signed-in user.
   if (session.status !== "authenticated") return null;

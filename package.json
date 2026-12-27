@@ -11,6 +11,7 @@
     "setup:env": "node scripts/setup-env.mjs",
     "dev": "pnpm -r --parallel --filter \"./apps/*\" dev",
     "dev:api": "pnpm --filter @pdf-chat/api dev",
+    "dev:worker": "pnpm --filter @pdf-chat/api dev:worker",
     "dev:web": "pnpm --filter @pdf-chat/web dev",
     "build": "pnpm -r build",
     "start": "pnpm -r --parallel --filter \"./apps/*\" start",
@@ -28,7 +29,8 @@
     "db:migrate": "pnpm --filter @pdf-chat/database run migrate:dev",
     "db:deploy": "pnpm --filter @pdf-chat/database run migrate:deploy",
     "db:studio": "pnpm --filter @pdf-chat/database run studio",
-    "storage:cleanup": "pnpm --filter @pdf-chat/api storage:cleanup"
+    "storage:cleanup": "pnpm --filter @pdf-chat/api storage:cleanup",
+    "chunk:pdf": "pnpm --filter @pdf-chat/api chunk:pdf"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

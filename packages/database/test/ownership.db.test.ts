@@ -113,6 +113,13 @@ describe("conversations", () => {
 
   it("lists only the user's conversations, most recently active first", async () => {
     const newer = await createConversation(db, alice.id, { title: "Newer" });
+    // Timestamps have millisecond precision: without this, "Newer" and the
+    // message below can share a millisecond, and the tie-break by id then
+    // (correctly) puts "Newer" first, making the test flaky.
+    await db.conversation.update({
+      where: { id: newer?.id },
+      data: { updatedAt: new Date(Date.now() - 60_000) },
+    });
     // A new message moves the older conversation back to the top.
     await addMessage(db, alice.id, aliceChat.id, { role: "USER", content: "hi" });
 

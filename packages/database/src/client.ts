@@ -1,7 +1,9 @@
 import { PrismaPg } from "@prisma/adapter-pg";
-import { PrismaClient } from "./generated/prisma/client";
+import { PrismaClient, type Prisma } from "./generated/prisma/client";
 
 export type DatabaseClient = PrismaClient;
+/** The client inside an interactive transaction (db.$transaction(async (tx) => …)). */
+export type TransactionClient = Prisma.TransactionClient;
 
 export interface DatabaseClientOptions {
   /** Maximum open connections in the pool. Default 10. */
@@ -27,6 +29,11 @@ export function createDatabaseClient(
     connectionString,
     max: maxConnections,
     connectionTimeoutMillis: connectionTimeoutMs,
+    // The adapter sends dates as text without a UTC offset, which PostgreSQL
+    // reads in the session's time zone. On a server not set to UTC (an
+    // installed PostgreSQL in, say, Asia/Kolkata) every stored time would be
+    // shifted by hours. Pinning the session to UTC makes them exact.
+    options: "-c TimeZone=UTC",
   });
   return new PrismaClient({ adapter });
 }

@@ -23,5 +23,8 @@ const dateTimeFormat = new Intl.DateTimeFormat(undefined, {
 export const formatDate = (iso: string) => dateFormat.format(new Date(iso));
 export const formatDateTime = (iso: string) => dateTimeFormat.format(new Date(iso));
 
-/** What the UI calls a status: PENDING is "Uploaded", since nothing processes it yet. */
+/**
+ * What the UI calls a status. EXTRACTED is "Text extracted", not "Ready":
+ * the document cannot be searched or chatted with until Phases 6 and 7.
+ */
 export const statusLabel = (status: DocumentStatus) => DOCUMENT_STATUS_LABELS[status];

@@ -34,7 +34,14 @@ describe("unique constraints", () => {
     const user = await createUser(db);
     const first = await createTestDocument(db, user.id);
     const second = await createTestDocument(db, user.id);
-    const chunk = { chunkIndex: 0, content: "text", pageNumber: 1 };
+    const chunk = {
+      chunkIndex: 0,
+      content: "text",
+      pageNumber: 1,
+      startOffset: 0,
+      endOffset: 4,
+      length: 4,
+    };
 
     await db.documentChunk.create({ data: { ...chunk, documentId: first.id } });
     await db.documentChunk.create({ data: { ...chunk, documentId: second.id } });
@@ -59,7 +66,33 @@ describe("unique constraints", () => {
   it("rejects a duplicate storage key", async () => {
     const user = await createUser(db);
     const document = await createTestDocument(db, user.id);
-    const { id: _id, createdAt: _c, updatedAt: _u, ...copy } = document;
-    await expectUniqueViolation(db.document.create({ data: copy }));
+    const { userId, filename, originalFilename, mimeType, fileSize, storageKey } = document;
+    await expectUniqueViolation(
+      db.document.create({
+        data: { userId, filename, originalFilename, mimeType, fileSize, storageKey },
+      }),
+    );
+  });
+
+  it.each([
+    ["a negative start", { startOffset: -1, endOffset: 4 }, /document_chunks_offsets_check/],
+    ["an empty span", { startOffset: 4, endOffset: 4 }, /document_chunks_offsets_check/],
+    ["an overlap longer than the chunk", { overlap: 10 }, /document_chunks_overlap_check/],
+    ["a negative length", { length: -1 }, /document_chunks_length_check/],
+  ])("rejects a chunk with %s", async (_label, change, constraint) => {
+    const user = await createUser(db);
+    const document = await createTestDocument(db, user.id);
+    const chunk = {
+      documentId: document.id,
+      chunkIndex: 0,
+      content: "text",
+      pageNumber: 1,
+      startOffset: 0,
+      endOffset: 4,
+      length: 4,
+    };
+    await expect(db.documentChunk.create({ data: { ...chunk, ...change } })).rejects.toThrow(
+      constraint,
+    );
   });
 });

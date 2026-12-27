@@ -22,6 +22,7 @@ import { createApp } from "../../app";
 import { loadEnv } from "../../config/env";
 import { BASE_TEST_ENV } from "../../test/test-env";
 import { createTestStorage } from "../../test/test-storage";
+import { unusedQueue } from "../../test/test-queue";
 
 const testStorage = await createTestStorage();
 const { storage } = testStorage;
@@ -50,7 +51,7 @@ function buildApp(overrides: Record<string, string> = {}): Express {
     ...overrides,
   });
   const logger = pino({ level: "trace" }, { write: (line: string) => void logs.push(line) });
-  return createApp({ env, logger, db, storage });
+  return createApp({ env, logger, db, storage, queue: unusedQueue });
 }
 
 beforeEach(async () => {

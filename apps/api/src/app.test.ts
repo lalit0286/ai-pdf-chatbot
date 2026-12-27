@@ -11,6 +11,7 @@ import { errorHandler } from "./middleware/error-handler";
 import { requestLogger } from "./middleware/request-logger";
 import { BASE_TEST_ENV } from "./test/test-env";
 import { createTestStorage } from "./test/test-storage";
+import { unusedQueue } from "./test/test-queue";
 
 const testStorage = await createTestStorage();
 const { storage } = testStorage;
@@ -24,7 +25,13 @@ const DATABASE_URL = "postgresql://unused:unused@127.0.0.1:1/unused";
 
 function buildApp(overrides: Record<string, string> = {}) {
   const env = loadEnv({ ...BASE_TEST_ENV, DATABASE_URL, ...overrides });
-  return createApp({ env, logger, db: createDatabaseClient(env.DATABASE_URL), storage });
+  return createApp({
+    env,
+    logger,
+    db: createDatabaseClient(env.DATABASE_URL),
+    storage,
+    queue: unusedQueue,
+  });
 }
 
 describe("GET /api/health", () => {

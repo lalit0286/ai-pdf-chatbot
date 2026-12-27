@@ -5,7 +5,7 @@
  * Nothing here reads process.env: the connection URL is always an argument.
  */
 export { createDatabaseClient, isDatabaseReachable } from "./client";
-export type { DatabaseClient, DatabaseClientOptions } from "./client";
+export type { DatabaseClient, DatabaseClientOptions, TransactionClient } from "./client";
 export { isPrismaError, PRISMA_ERROR } from "./errors";
 export { MAX_PAGE_SIZE } from "./pagination";
 export type { Page, PageCursor, PageOptions } from "./pagination";
@@ -23,5 +23,6 @@ export type {
 
 export * from "./repositories/conversations";
 export * from "./repositories/documents";
+export * from "./repositories/processing";
 export * from "./repositories/refresh-tokens";
 export * from "./repositories/users";

@@ -10,6 +10,7 @@ import { createApp } from "../../app";
 import { loadEnv } from "../../config/env";
 import { BASE_TEST_ENV } from "../../test/test-env";
 import { createTestStorage } from "../../test/test-storage";
+import { unusedQueue } from "../../test/test-queue";
 
 const testStorage = await createTestStorage();
 const { storage } = testStorage;
@@ -26,7 +27,7 @@ function buildApp(databaseUrl: string, readyTimeoutMs = 2_000) {
   });
   const db = createDatabaseClient(env.DATABASE_URL);
   clients.push(db);
-  return createApp({ env, logger, db, storage });
+  return createApp({ env, logger, db, storage, queue: unusedQueue });
 }
 
 afterEach(async () => {

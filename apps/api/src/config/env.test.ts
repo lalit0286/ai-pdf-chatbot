@@ -143,4 +143,25 @@ describe("loadEnv", () => {
       );
     });
   });
+
+  describe("processing", () => {
+    it("applies defaults", () => {
+      expect(loadEnv(REQUIRED)).toMatchObject({
+        WORKER_CONCURRENCY: 2,
+        CHUNK_SIZE: 1000,
+        CHUNK_OVERLAP: 150,
+        PDF_MAX_PAGES: 500,
+        PDF_EXTRACTION_TIMEOUT_MS: 120_000,
+      });
+    });
+
+    it.each([
+      [{ CHUNK_SIZE: "500", CHUNK_OVERLAP: "500" }, /CHUNK_OVERLAP: chunk overlap must be smaller/],
+      [{ CHUNK_SIZE: "5" }, /CHUNK_SIZE: chunk size must be/],
+      [{ CHUNK_OVERLAP: "-1" }, /overlap must be a whole number/],
+      [{ WORKER_CONCURRENCY: "0" }, /WORKER_CONCURRENCY/],
+    ])("rejects %j", (overrides, message) => {
+      expect(() => loadEnv({ ...REQUIRED, ...overrides })).toThrow(message);
+    });
+  });
 });

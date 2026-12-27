@@ -2,7 +2,7 @@
 
 import type { DocumentDto } from "@pdf-chat/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Download, Trash2 } from "lucide-react";
+import { AlertCircle, ArrowLeft, Download, LoaderCircle, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -27,8 +27,12 @@ import {
   documentsKey,
   getDocument,
   getDocumentFile,
+  isInProgress,
+  pollWhileInProgress,
 } from "./documents-api";
+import { ChunkViewer } from "./chunk-viewer";
 import { formatBytes, formatDateTime } from "./format";
+import { RetryButton } from "./retry-button";
 import { StatusBadge } from "./status-badge";
 
 /** Offers the bytes as a download under the document's name. */
@@ -95,6 +99,51 @@ function useFile(id: string, enabled: boolean) {
   });
 }
 
+/** What the status means for the user, and what they can do about it. */
+function ProcessingNotice({ document: doc }: { document: DocumentDto }) {
+  if (doc.status === "FAILED") {
+    return (
+      <div
+        role="alert"
+        className="border-destructive/40 bg-destructive/5 flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between"
+      >
+        <div className="flex gap-3">
+          <AlertCircle className="text-destructive mt-0.5 size-5 shrink-0" aria-hidden />
+          <div>
+            <p className="font-medium">Processing failed</p>
+            <p className="text-muted-foreground text-sm" data-testid="processing-error">
+              {doc.processingError ?? "Something went wrong while reading this PDF."}
+            </p>
+          </div>
+        </div>
+        <RetryButton document={doc} size="default" />
+      </div>
+    );
+  }
+  if (isInProgress(doc.status)) {
+    return (
+      <div
+        role="status"
+        className="text-muted-foreground flex items-center gap-2 rounded-lg border p-4 text-sm"
+      >
+        <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" aria-hidden />
+        {doc.status === "PENDING"
+          ? "Waiting to be processed. This page updates by itself."
+          : "Extracting text and splitting it into chunks. This page updates by itself."}
+      </div>
+    );
+  }
+  if (doc.status === "EXTRACTED") {
+    return (
+      <p className="text-muted-foreground rounded-lg border p-4 text-sm">
+        The text has been extracted and split into chunks. It can&apos;t be searched or chatted with
+        yet: that comes in a later update.
+      </p>
+    );
+  }
+  return null;
+}
+
 function DeleteButton({ document: doc }: { document: DocumentDto }) {
   const [open, setOpen] = useState(false);
   const router = useRouter();
@@ -147,6 +196,11 @@ export function DocumentDetails({ id }: { id: string }) {
     queryKey: documentKey(id),
     queryFn: ({ signal }) => getDocument(id, signal),
     retry: (count, error) => !(error instanceof ApiError && error.status === 404) && count < 1,
+    // Follow the status while the document is queued or processing, then stop.
+    refetchInterval: (query) => {
+      const current = query.state.data?.document;
+      return pollWhileInProgress(current ? [current] : undefined);
+    },
   });
   const doc = query.data?.document;
   const file = useFile(id, Boolean(doc));
@@ -210,13 +264,19 @@ export function DocumentDetails({ id }: { id: string }) {
               <dd className="mt-1">{formatDateTime(doc.createdAt)}</dd>
             </div>
             <div>
-              <dt className="text-muted-foreground">Type</dt>
-              <dd className="mt-1">PDF</dd>
+              <dt className="text-muted-foreground">Pages</dt>
+              <dd className="mt-1" data-testid="page-count">
+                {doc.pageCount ?? "—"}
+              </dd>
             </div>
           </dl>
-          <div className="h-[75dvh] overflow-hidden rounded-lg border">
+          <ProcessingNotice document={doc} />
+          <div className="h-[60dvh] overflow-hidden rounded-lg border">
             <Preview document={doc} file={file} />
           </div>
+          {(doc.status === "EXTRACTED" || doc.status === "READY") && (
+            <ChunkViewer key={doc.updatedAt} documentId={doc.id} />
+          )}
         </>
       ) : (
         <div className="flex flex-col gap-4" aria-busy="true" aria-label="Loading document">

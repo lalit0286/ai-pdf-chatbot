@@ -12,6 +12,7 @@ import {
 } from "@pdf-chat/database/testing";
 import {
   apiErrorResponseSchema,
+  chunkListResponseSchema,
   documentListResponseSchema,
   documentResponseSchema,
   type DocumentDto,
@@ -19,19 +20,30 @@ import {
 import type { Express } from "express";
 import { pino } from "pino";
 import request, { type Response } from "supertest";
-import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../../app";
 import { loadEnv } from "../../config/env";
+import type { JobQueue } from "../../jobs/job-queue";
+import { PgBossJobQueue } from "../../jobs/pg-boss-queue";
 import type { FileStorage } from "../../storage/file-storage";
 import { makePdf } from "../../test/pdf-fixtures";
 import { BASE_TEST_ENV } from "../../test/test-env";
+import { clearJobs, queuedJobs, startTestQueue } from "../../test/test-queue";
 import { createTestStorage, type TestStorage } from "../../test/test-storage";
 import { createAccessTokens } from "../auth/access-tokens";
 import { applyCleanup, inspectStorage } from "./storage-cleanup";
 
 const databaseUrl = resolveTestDatabaseUrl(process.env);
 const db = createDatabaseClient(databaseUrl);
-afterAll(() => db.$disconnect());
+// The real queue on the test database: uploads write real jobs.
+let queue: PgBossJobQueue;
+beforeAll(async () => {
+  queue = await startTestQueue(databaseUrl);
+});
+afterAll(async () => {
+  await queue.stop({ graceful: false });
+  await db.$disconnect();
+});
 
 const MAX = 64 * 1024;
 const QUOTA = 4 * MAX;
@@ -42,7 +54,11 @@ let app: Express;
 
 function buildApp(
   overrides: Record<string, string> = {},
-  deps: { db?: DatabaseClient; storage?: FileStorage } = {},
+  deps: {
+    db?: DatabaseClient;
+    storage?: FileStorage;
+    queue?: Pick<JobQueue, "enqueueProcessing">;
+  } = {},
 ): Express {
   const env = loadEnv({
     ...BASE_TEST_ENV,
@@ -55,7 +71,13 @@ function buildApp(
     ...overrides,
   });
   const logger = pino({ level: "trace" }, { write: (line: string) => void logs.push(line) });
-  return createApp({ env, logger, db: deps.db ?? db, storage: deps.storage ?? t.storage });
+  return createApp({
+    env,
+    logger,
+    db: deps.db ?? db,
+    storage: deps.storage ?? t.storage,
+    queue: deps.queue ?? queue,
+  });
 }
 
 const tokens = createAccessTokens(loadEnv({ ...BASE_TEST_ENV, DATABASE_URL: databaseUrl }));
@@ -74,6 +96,7 @@ async function newUser(name = "Ann"): Promise<TestUser> {
 
 beforeEach(async () => {
   await resetDatabase(db);
+  await clearJobs(db);
   t = await createTestStorage();
   logs = [];
   app = buildApp();
@@ -170,6 +193,10 @@ describe("POST /api/documents", () => {
     const stored = await readFile(path.join(t.dir, row.storageKey));
     expect(stored.equals(pdf)).toBe(true);
     expect(await filesOnDisk()).toEqual([row.storageKey]);
+    // Its processing job was queued with it.
+    expect(await queuedJobs(db)).toEqual([
+      { state: "created", documentId: document.id, retryCount: 0 },
+    ]);
   });
 
   it("requires authentication, and reads none of the body without it", async () => {
@@ -327,6 +354,30 @@ describe("POST /api/documents", () => {
     const res = await upload(ann, makePdf(), { target: buildApp({}, { db: broken }) });
     expect(res.status).toBe(500);
     expect(errorCode(res)).toBe("INTERNAL_ERROR");
+    await expectNothingStored();
+  });
+
+  it("creates neither the document nor its file when queueing the job fails", async () => {
+    const ann = await newUser();
+    const failingQueue = {
+      enqueueProcessing: () => Promise.reject(new Error("job insert failed")),
+    };
+    const res = await upload(ann, makePdf(), { target: buildApp({}, { queue: failingQueue }) });
+    expect(res.status).toBe(500);
+    await expectNothingStored();
+    expect(await queuedJobs(db)).toEqual([]);
+  });
+
+  it("answers 503 and keeps nothing while the queue has not started", async () => {
+    const ann = await newUser();
+    const notStarted = new PgBossJobQueue({
+      connectionString: databaseUrl,
+      logger: pino({ level: "silent" }),
+      role: "api",
+    });
+    const res = await upload(ann, makePdf(), { target: buildApp({}, { queue: notStarted }) });
+    expect(res.status).toBe(503);
+    expect(errorCode(res)).toBe("SERVICE_UNAVAILABLE");
     await expectNothingStored();
   });
 
@@ -728,5 +779,173 @@ describe("storage cleanup", () => {
     });
     expect((await applyCleanup({ db, storage: t.storage }, report)).deletedFiles).toBe(0);
     expect(await filesOnDisk()).toEqual([key]);
+  });
+});
+
+// --- processing endpoints ----------------------------------------------------
+
+describe("POST /api/documents/:id/retry", () => {
+  async function failedDocument(user: TestUser): Promise<DocumentDto> {
+    const document = uploaded(await upload(user, makePdf()));
+    await clearJobs(db); // its first job ran and finished
+    await db.document.update({
+      where: { id: document.id },
+      data: {
+        status: "FAILED",
+        processingError: "This PDF is password-protected.",
+        processingAttempts: 1,
+      },
+    });
+    return document;
+  }
+  const retry = (user: TestUser, id: string) =>
+    request(app).post(`/api/documents/${id}/retry`).set("Authorization", user.auth);
+
+  it("queues a failed document again: 202, back to Queued, error cleared", async () => {
+    const ann = await newUser();
+    const document = await failedDocument(ann);
+    const res = await retry(ann, document.id);
+    expect(res.status).toBe(202);
+    expect(documentResponseSchema.parse(res.body).document).toMatchObject({
+      id: document.id,
+      status: "PENDING",
+      processingError: null,
+    });
+    expect(await queuedJobs(db)).toEqual([
+      { state: "created", documentId: document.id, retryCount: 0 },
+    ]);
+    expect(
+      (await db.document.findUniqueOrThrow({ where: { id: document.id } })).processingAttempts,
+    ).toBe(0);
+  });
+
+  it("is safe against double clicks: simultaneous retries queue one job", async () => {
+    const ann = await newUser();
+    const document = await failedDocument(ann);
+    const responses = await Promise.all(Array.from({ length: 5 }, () => retry(ann, document.id)));
+    expect(responses.map((res) => res.status)).toEqual([202, 202, 202, 202, 202]);
+    expect(await queuedJobs(db)).toHaveLength(1);
+  });
+
+  it("refuses a document that has not failed, and changes nothing", async () => {
+    const ann = await newUser();
+    const document = uploaded(await upload(ann, makePdf()));
+    await db.document.update({ where: { id: document.id }, data: { status: "EXTRACTED" } });
+    const res = await retry(ann, document.id);
+    expect(res.status).toBe(409);
+    expect(errorCode(res)).toBe("CONFLICT");
+    expect((await db.document.findUniqueOrThrow({ where: { id: document.id } })).status).toBe(
+      "EXTRACTED",
+    );
+  });
+
+  it("answers 202 without a second job while the document is already queued", async () => {
+    const ann = await newUser();
+    const document = uploaded(await upload(ann, makePdf()));
+    expect((await retry(ann, document.id)).status).toBe(202);
+    expect(await queuedJobs(db)).toHaveLength(1);
+  });
+
+  it("is for the owner only: another user gets the same 404 as a missing document", async () => {
+    const ann = await newUser("Ann");
+    const bob = await newUser("Bob");
+    const document = await failedDocument(ann);
+    const theirs = await retry(bob, document.id);
+    const missing = await retry(bob, randomUUID());
+    expect([theirs.status, missing.status]).toEqual([404, 404]);
+    // Same code and message: nothing tells "not yours" from "not there".
+    const { code, message } = apiErrorResponseSchema.parse(missing.body).error;
+    expect(apiErrorResponseSchema.parse(theirs.body).error).toMatchObject({ code, message });
+    expect((await db.document.findUniqueOrThrow({ where: { id: document.id } })).status).toBe(
+      "FAILED",
+    );
+    expect(await queuedJobs(db)).toEqual([]);
+    expect((await retry(bob, "not-a-uuid")).status).toBe(404);
+    expect((await request(app).post(`/api/documents/${document.id}/retry`)).status).toBe(401);
+  });
+});
+
+describe("GET /api/documents/:id/chunks", () => {
+  async function extractedDocument(user: TestUser, chunkCount: number): Promise<DocumentDto> {
+    const document = uploaded(await upload(user, makePdf()));
+    await db.document.update({
+      where: { id: document.id },
+      data: {
+        status: "EXTRACTED",
+        pageCount: 2,
+        chunkingSettings: { size: 100, overlap: 10, lengthUnit: "characters", version: 1 },
+      },
+    });
+    await db.documentChunk.createMany({
+      data: Array.from({ length: chunkCount }, (_, i) => ({
+        documentId: document.id,
+        chunkIndex: i,
+        pageNumber: i < chunkCount / 2 ? 1 : 2,
+        content: `chunk ${i} text`,
+        startOffset: i * 10,
+        endOffset: i * 10 + 12,
+        length: 12,
+        overlap: i === 0 ? 0 : 3,
+      })),
+    });
+    return document;
+  }
+  const chunks = (user: TestUser, id: string, query = "") =>
+    request(app).get(`/api/documents/${id}/chunks${query}`).set("Authorization", user.auth);
+
+  it("pages through the chunks in order, with the settings that made them", async () => {
+    const ann = await newUser();
+    const document = await extractedDocument(ann, 25);
+    const first = chunkListResponseSchema.parse((await chunks(ann, document.id)).body);
+    expect(first).toMatchObject({ page: 1, pageSize: 20, total: 25, totalPages: 2 });
+    expect(first.chunkingSettings).toEqual({
+      size: 100,
+      overlap: 10,
+      lengthUnit: "characters",
+      version: 1,
+    });
+    expect(first.items.map((chunk) => chunk.index)).toEqual(
+      Array.from({ length: 20 }, (_, i) => i),
+    );
+    expect(first.items[1]).toMatchObject({
+      pageNumber: 1,
+      text: "chunk 1 text",
+      startOffset: 10,
+      endOffset: 22,
+      length: 12,
+      overlap: 3,
+    });
+    expect(JSON.stringify(first)).not.toMatch(/documentId|embedding/);
+
+    const second = chunkListResponseSchema.parse((await chunks(ann, document.id, "?page=2")).body);
+    expect(second.items.map((chunk) => chunk.index)).toEqual([20, 21, 22, 23, 24]);
+  });
+
+  it("is empty, with no settings, before the text is extracted", async () => {
+    const ann = await newUser();
+    const document = uploaded(await upload(ann, makePdf()));
+    const body = chunkListResponseSchema.parse((await chunks(ann, document.id)).body);
+    expect(body).toMatchObject({ items: [], total: 0, totalPages: 0, chunkingSettings: null });
+  });
+
+  it("validates the page size", async () => {
+    const ann = await newUser();
+    const document = await extractedDocument(ann, 1);
+    expect((await chunks(ann, document.id, "?pageSize=101")).status).toBe(400);
+    expect((await chunks(ann, document.id, "?page=0")).status).toBe(400);
+  });
+
+  it("is for the owner only", async () => {
+    const ann = await newUser("Ann");
+    const bob = await newUser("Bob");
+    const document = await extractedDocument(ann, 3);
+    const theirs = await chunks(bob, document.id);
+    const missing = await chunks(bob, randomUUID());
+    expect([theirs.status, missing.status]).toEqual([404, 404]);
+    // Same code and message: nothing tells "not yours" from "not there".
+    const { code, message } = apiErrorResponseSchema.parse(missing.body).error;
+    expect(apiErrorResponseSchema.parse(theirs.body).error).toMatchObject({ code, message });
+    expect(JSON.stringify(theirs.body)).not.toContain("chunk 0");
+    expect((await request(app).get(`/api/documents/${document.id}/chunks`)).status).toBe(401);
   });
 });

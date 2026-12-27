@@ -1,6 +1,11 @@
 "use client";
 
-import type { DocumentDto, DocumentListResponse, DocumentStatus } from "@pdf-chat/shared";
+import {
+  DOCUMENT_STATUSES,
+  type DocumentDto,
+  type DocumentListResponse,
+  type DocumentStatus,
+} from "@pdf-chat/shared";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, FileText, Search } from "lucide-react";
 import Link from "next/link";
@@ -8,8 +13,9 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { documentListKey, documentsKey, listDocuments } from "./documents-api";
+import { documentListKey, documentsKey, listDocuments, pollWhileInProgress } from "./documents-api";
 import { formatBytes, formatDate, statusLabel } from "./format";
+import { RetryButton } from "./retry-button";
 import { StatusBadge } from "./status-badge";
 import { UploadPanel } from "./upload-panel";
 import { useDocumentFilters } from "./use-document-filters";
@@ -17,11 +23,12 @@ import { useDocumentFilters } from "./use-document-filters";
 const PAGE_SIZE = 10;
 
 /**
- * Statuses offered in the filter: only those a document can have yet. Until
- * Phase 5 processes documents, every one is PENDING ("Uploaded"), so offering
- * "Processing", "Ready" or "Failed" would only ever find nothing.
+ * Statuses offered in the filter: those a document can have now. READY
+ * ("Ready") comes with search in Phase 7; until then it would find nothing.
  */
-const FILTER_STATUSES: readonly DocumentStatus[] = ["PENDING"];
+const FILTER_STATUSES: readonly DocumentStatus[] = DOCUMENT_STATUSES.filter(
+  (status) => status !== "READY",
+);
 
 function StorageMeter({ storage }: { storage: DocumentListResponse["storage"] | undefined }) {
   if (!storage) return <Skeleton className="h-4 w-40" />;
@@ -103,6 +110,14 @@ function DocumentRow({ document }: { document: DocumentDto }) {
           {formatDate(document.createdAt)}
         </span>
       </Link>
+      {document.status === "FAILED" && (
+        <div className="flex items-center justify-between gap-3 px-4 pb-3 pl-12">
+          <p className="text-destructive text-sm" data-testid="processing-error">
+            {document.processingError ?? "Processing failed."}
+          </p>
+          <RetryButton document={document} />
+        </div>
+      )}
     </li>
   );
 }
@@ -120,6 +135,8 @@ export function DocumentsPage() {
     queryKey: documentListKey(params),
     queryFn: ({ signal }) => listDocuments(params, signal),
     placeholderData: keepPreviousData,
+    // Watch statuses change while something on this page is queued or processing.
+    refetchInterval: (query) => pollWhileInProgress(query.state.data?.items),
   });
   const filtered = Boolean(filters.q || filters.status);
   const data = list.data;
