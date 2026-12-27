@@ -94,3 +94,116 @@ export function deleteDocument(
     }),
   );
 }
+
+// --- uploads, search and storage accounting (Phase 4) ------------------------
+
+export type CreateWithinQuotaResult =
+  { status: "created"; document: Document } | { status: "quota_exceeded"; usedBytes: number };
+
+/**
+ * Inserts the document only if the user's stored bytes plus this file fit in
+ * `quotaBytes`. The user's row is locked first (SELECT … FOR UPDATE), so
+ * simultaneous uploads by one user check and insert one after another: two
+ * of them can never both see the same "used" total and together overshoot.
+ */
+export function createDocumentWithinQuota(
+  db: DatabaseClient,
+  userId: string,
+  input: NewDocument,
+  quotaBytes: number,
+): Promise<CreateWithinQuotaResult> {
+  return db.$transaction(async (tx) => {
+    await tx.$queryRaw`SELECT 1 FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
+    const usedBytes = await sumFileSizes(tx, userId);
+    if (usedBytes + input.fileSize > quotaBytes) return { status: "quota_exceeded", usedBytes };
+    const document = await tx.document.create({ data: { ...input, userId } });
+    return { status: "created", document };
+  });
+}
+
+async function sumFileSizes(db: Pick<DatabaseClient, "document">, userId: string): Promise<number> {
+  const { _sum } = await db.document.aggregate({ where: { userId }, _sum: { fileSize: true } });
+  return _sum.fileSize ?? 0;
+}
+
+/** Bytes the user's documents take up in storage. */
+export function getStorageUsage(db: DatabaseClient, userId: string): Promise<number> {
+  return sumFileSizes(db, userId);
+}
+
+export interface DocumentSearch {
+  /** 1-based. */
+  page: number;
+  pageSize: number;
+  /** Case-insensitive substring of the display filename. */
+  query?: string;
+  status?: DocumentStatus;
+}
+
+export interface DocumentSearchResult {
+  items: Document[];
+  total: number;
+}
+
+/** `%`, `_` and `\` are wildcards or escapes in LIKE: match them literally. */
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (char) => `\\${char}`);
+}
+
+/**
+ * The user's documents, newest first, a page at a time. Page numbers (rather
+ * than the keyset cursor of listDocuments) because the UI shows "page 2 of 5"
+ * and keeps the page in the URL. The user_id filter uses
+ * documents_user_id_created_at_id_idx; the filename match is a scan within
+ * the user's own documents.
+ */
+export async function searchDocuments(
+  db: DatabaseClient,
+  userId: string,
+  { page, pageSize, query, status }: DocumentSearch,
+): Promise<DocumentSearchResult> {
+  const where = {
+    userId,
+    ...(status && { status }),
+    ...(query && {
+      filename: { contains: escapeLike(query), mode: "insensitive" as const },
+    }),
+  };
+  const [items, total] = await db.$transaction([
+    db.document.findMany({
+      where,
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+    }),
+    db.document.count({ where }),
+  ]);
+  return { items, total };
+}
+
+/** Of the given storage keys, those that belong to a document. For the cleanup command. */
+export async function findExistingStorageKeys(
+  db: DatabaseClient,
+  storageKeys: string[],
+): Promise<Set<string>> {
+  if (storageKeys.length === 0) return new Set();
+  const rows = await db.document.findMany({
+    where: { storageKey: { in: storageKeys } },
+    select: { storageKey: true },
+  });
+  return new Set(rows.map((row) => row.storageKey));
+}
+
+/** All documents in ID order, a batch at a time. For the cleanup command. */
+export function listStoredDocumentsAfter(
+  db: DatabaseClient,
+  afterId: string | null,
+  take: number,
+): Promise<{ id: string; userId: string; storageKey: string; createdAt: Date }[]> {
+  return db.document.findMany({
+    ...(afterId && { where: { id: { gt: afterId } } }),
+    orderBy: { id: "asc" },
+    take,
+    select: { id: true, userId: true, storageKey: true, createdAt: true },
+  });
+}

@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { EXAMPLE_JWT_SECRET, loadEnv } from "./env";
 
@@ -98,6 +99,48 @@ describe("loadEnv", () => {
       ["a refresh lifetime over 90 days", { REFRESH_TOKEN_TTL_DAYS: "91" }],
     ])("rejects %s", (_label, overrides) => {
       expect(() => loadEnv({ ...REQUIRED, ...overrides })).toThrow(/TOKEN_TTL/);
+    });
+  });
+
+  describe("storage and uploads", () => {
+    it("applies defaults: local storage in ./storage, 25 MiB files, 500 MiB per user", () => {
+      expect(loadEnv(REQUIRED)).toMatchObject({
+        STORAGE_DRIVER: "local",
+        STORAGE_LOCAL_DIR: path.resolve("storage"),
+        UPLOAD_MAX_BYTES: 25 * 1024 ** 2,
+        USER_STORAGE_QUOTA_BYTES: 500 * 1024 ** 2,
+      });
+    });
+
+    it("resolves a relative storage directory to an absolute path", () => {
+      expect(loadEnv({ ...REQUIRED, STORAGE_LOCAL_DIR: "./data/files" }).STORAGE_LOCAL_DIR).toBe(
+        path.resolve("data/files"),
+      );
+    });
+
+    it.each(["./public/uploads", "/srv/app/static", "apps/web/Public/files", "/"])(
+      "refuses %j as the storage directory",
+      (dir) => {
+        expect(() => loadEnv({ ...REQUIRED, STORAGE_LOCAL_DIR: dir })).toThrow(/STORAGE_LOCAL_DIR/);
+      },
+    );
+
+    it("refuses an unknown driver", () => {
+      expect(() => loadEnv({ ...REQUIRED, STORAGE_DRIVER: "s3" })).toThrow(/STORAGE_DRIVER/);
+    });
+
+    it("requires the quota to hold at least one maximum-size file", () => {
+      expect(() =>
+        loadEnv({ ...REQUIRED, UPLOAD_MAX_BYTES: "2000000", USER_STORAGE_QUOTA_BYTES: "1000000" }),
+      ).toThrow(/USER_STORAGE_QUOTA_BYTES: must be at least UPLOAD_MAX_BYTES/);
+    });
+
+    it("refuses a tiny or non-integer maximum size", () => {
+      expect(() => loadEnv({ ...REQUIRED, UPLOAD_MAX_BYTES: "10" })).toThrow(/UPLOAD_MAX_BYTES/);
+      expect(() => loadEnv({ ...REQUIRED, UPLOAD_MAX_BYTES: "1.5e6" })).not.toThrow();
+      expect(() => loadEnv({ ...REQUIRED, UPLOAD_MAX_BYTES: "1500.5" })).toThrow(
+        /UPLOAD_MAX_BYTES/,
+      );
     });
   });
 });

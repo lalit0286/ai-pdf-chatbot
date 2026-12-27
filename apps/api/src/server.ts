@@ -4,6 +4,7 @@ import { createApp } from "./app";
 import { loadEnv, type Env } from "./config/env";
 import { createLogger } from "./config/logger";
 import { startTokenCleanup } from "./modules/auth/token-cleanup";
+import { createFileStorage } from "./storage/create-file-storage";
 import { closeServer } from "./utils/close-server";
 
 function loadEnvOrExit(): Env {
@@ -21,7 +22,13 @@ const logger = createLogger(env);
 // Connects lazily: the API starts even if the database is down, and
 // /api/health/ready reports 503 until it is reachable.
 const db = createDatabaseClient(env.DATABASE_URL);
-const server = createServer(createApp({ env, logger, db }));
+// Unlike the database, storage must work at startup: an unwritable directory
+// is a configuration error, better found now than on the first upload.
+const storage = await createFileStorage(env).catch((error: unknown) => {
+  logger.fatal({ err: error, dir: env.STORAGE_LOCAL_DIR }, "file storage unavailable");
+  process.exit(1);
+});
+const server = createServer(createApp({ env, logger, db, storage }));
 const stopTokenCleanup = startTokenCleanup({ db, logger });
 
 server.on("error", (error) => {

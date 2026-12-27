@@ -17,8 +17,10 @@ packages/database/src/generated/
 .env.*
 !.env.example
 
-# Uploaded PDFs (used from Phase 4)
-storage/
+# Uploaded PDFs: the default STORAGE_LOCAL_DIR (apps/api/storage), and a
+# storage/ at the root. Anchored, so source folders named storage are kept.
+/storage/
+/apps/api/storage/
 
 .DS_Store
 .idea/

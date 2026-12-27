@@ -4,6 +4,7 @@ import express, { type Express } from "express";
 import helmet from "helmet";
 import type { Logger } from "pino";
 import type { Env } from "./config/env";
+import type { FileStorage } from "./storage/file-storage";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler";
 import { generalRateLimit } from "./middleware/rate-limit";
 import { requestLogger } from "./middleware/request-logger";
@@ -11,19 +12,22 @@ import { createAccessTokens } from "./modules/auth/access-tokens";
 import { authRouter } from "./modules/auth/auth.routes";
 import { createAuthService } from "./modules/auth/auth.service";
 import { createRefreshCookie } from "./modules/auth/refresh-tokens";
+import { documentsRouter } from "./modules/documents/documents.routes";
+import { createDocumentsService } from "./modules/documents/documents.service";
 import { healthRouter } from "./modules/health/health.routes";
 
 export interface AppDependencies {
   env: Env;
   logger: Logger;
   db: DatabaseClient;
+  storage: FileStorage;
 }
 
 /**
  * Builds the Express app without opening a port, so tests can drive it directly.
  * Dependencies are passed in rather than imported, so tests can replace them.
  */
-export function createApp({ env, logger, db }: AppDependencies): Express {
+export function createApp({ env, logger, db, storage }: AppDependencies): Express {
   const app = express();
   app.set("trust proxy", env.TRUST_PROXY_HOPS);
 
@@ -34,7 +38,16 @@ export function createApp({ env, logger, db }: AppDependencies): Express {
     cors({
       origin: env.CORS_ORIGINS,
       credentials: true,
-      exposedHeaders: ["X-Request-Id", "RateLimit", "Retry-After"],
+      exposedHeaders: [
+        "X-Request-Id",
+        "RateLimit",
+        "Retry-After",
+        "Location",
+        "Content-Disposition",
+        "Content-Length",
+        "Content-Range",
+        "Accept-Ranges",
+      ],
     }),
   );
 
@@ -51,7 +64,16 @@ export function createApp({ env, logger, db }: AppDependencies): Express {
     authRouter({ env, auth, accessTokens, refreshCookie: createRefreshCookie(env) }),
   );
 
-  // Feature routers (documents, conversations, ai) mount here, behind requireAuth.
+  // Feature routers mount here, each behind requireAuth (conversations and ai later).
+  app.use(
+    "/api/documents",
+    documentsRouter({
+      env,
+      documents: createDocumentsService({ db, storage, env }),
+      storage,
+      accessTokens,
+    }),
+  );
 
   app.use(notFoundHandler);
   app.use(errorHandler);

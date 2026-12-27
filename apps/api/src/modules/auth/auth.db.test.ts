@@ -21,6 +21,11 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../../app";
 import { loadEnv } from "../../config/env";
 import { BASE_TEST_ENV } from "../../test/test-env";
+import { createTestStorage } from "../../test/test-storage";
+
+const testStorage = await createTestStorage();
+const { storage } = testStorage;
+afterAll(() => testStorage.remove());
 
 const ORIGIN = "http://localhost:3000";
 const COOKIE = "pdf_chat_refresh";
@@ -45,7 +50,7 @@ function buildApp(overrides: Record<string, string> = {}): Express {
     ...overrides,
   });
   const logger = pino({ level: "trace" }, { write: (line: string) => void logs.push(line) });
-  return createApp({ env, logger, db });
+  return createApp({ env, logger, db, storage });
 }
 
 beforeEach(async () => {

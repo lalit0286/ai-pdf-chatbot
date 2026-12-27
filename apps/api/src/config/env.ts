@@ -1,3 +1,4 @@
+import path from "node:path";
 import { z } from "zod";
 
 /**
@@ -57,6 +58,46 @@ const envSchema = z.object({
   LOGIN_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(10),
   REGISTER_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(5),
   REFRESH_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(60),
+
+  // Uploads and storage.
+  STORAGE_DRIVER: z.enum(["local"]).default("local"),
+  /**
+   * Where the local driver keeps files. Relative paths resolve against the
+   * API's working directory (apps/api with the pnpm scripts). Must not be
+   * anything a web server serves: a path with a "public" or "static" folder
+   * is refused.
+   */
+  STORAGE_LOCAL_DIR: z
+    .string()
+    .min(1)
+    .default("storage")
+    .transform((value) => path.resolve(value))
+    .refine((value) => !value.split(path.sep).some((part) => /^(public|static)$/i.test(part)), {
+      error: "must not be inside a public or static directory",
+    })
+    .refine((value) => value !== path.parse(value).root, {
+      error: "must not be the file system root",
+    }),
+  /** Largest accepted PDF, in bytes. Default 25 MiB. */
+  UPLOAD_MAX_BYTES: z.coerce
+    .number()
+    .int()
+    .min(1024)
+    .max(1024 ** 3)
+    .default(25 * 1024 ** 2),
+  /** Total bytes each user may store. Default 500 MiB. */
+  USER_STORAGE_QUOTA_BYTES: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(500 * 1024 ** 2),
+  /** Uploads per user per window. */
+  UPLOAD_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(60),
+  UPLOAD_RATE_LIMIT_WINDOW_MS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(15 * 60_000),
 });
 
 const checkedEnvSchema = envSchema.superRefine((env, ctx) => {
@@ -65,6 +106,13 @@ const checkedEnvSchema = envSchema.superRefine((env, ctx) => {
       code: "custom",
       path: ["JWT_SECRET"],
       message: "is the value from .env.example; generate a real one for production",
+    });
+  }
+  if (env.USER_STORAGE_QUOTA_BYTES < env.UPLOAD_MAX_BYTES) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["USER_STORAGE_QUOTA_BYTES"],
+      message: "must be at least UPLOAD_MAX_BYTES",
     });
   }
   if (env.ACCESS_TOKEN_TTL_SECONDS >= env.REFRESH_TOKEN_TTL_DAYS * 86_400) {

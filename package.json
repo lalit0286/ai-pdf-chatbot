@@ -27,7 +27,8 @@
     "db:generate": "pnpm --filter @pdf-chat/database run generate",
     "db:migrate": "pnpm --filter @pdf-chat/database run migrate:dev",
     "db:deploy": "pnpm --filter @pdf-chat/database run migrate:deploy",
-    "db:studio": "pnpm --filter @pdf-chat/database run studio"
+    "db:studio": "pnpm --filter @pdf-chat/database run studio",
+    "storage:cleanup": "pnpm --filter @pdf-chat/api storage:cleanup"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

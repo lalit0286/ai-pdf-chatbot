@@ -2,7 +2,7 @@
 
 Upload PDFs, ask questions, and get streamed answers that cite the passages they came from.
 
-**Status: Phase 3 of 12.** Accounts work: registration, login, sessions that survive reloads, and logout across tabs, on top of the PostgreSQL schema and ownership-scoped data access. There are no uploads or AI features yet.
+**Status: Phase 4 of 12.** Accounts work, and signed-in users can upload PDFs, see them listed, preview, download and delete them, within a per-user storage quota. Nothing reads the PDFs yet: text extraction starts in Phase 5, and there are no AI features yet.
 
 ## Requirements
 
@@ -22,27 +22,28 @@ pnpm db:deploy   # applies the migrations
 pnpm dev         # web on http://localhost:3000, API on http://localhost:4000
 ```
 
-Open http://localhost:3000. It should say **API connected** and offer **Create an account**. After registering you land on `/dashboard`. Stop the API and the page switches to an error within about 10 seconds. http://localhost:4000/api/health/ready answers 200 when the database is reachable and 503 when it is not.
+Open http://localhost:3000. It should say **API connected** and offer **Create an account**. After registering you land on `/dashboard`; **Documents** in the sidebar is where PDFs are uploaded. With the default settings they are stored in `apps/api/storage/`, which git ignores. Stop the API and the page switches to an error within about 10 seconds. http://localhost:4000/api/health/ready answers 200 when the database is reachable and 503 when it is not.
 
-**Upgrading from an earlier phase?** Your `.env` predates the new settings, and the API refuses to start without `DATABASE_URL` and `JWT_SECRET`. Run `pnpm setup:env`: it lists the variables your file is missing. Copy them from `.env.example`, then run `pnpm db:deploy` for the new migration.
+**Upgrading from an earlier phase?** Your `.env` predates the new settings, and the API refuses to start without `DATABASE_URL` and `JWT_SECRET`. Run `pnpm setup:env`: it lists the variables your file is missing. Copy them from `.env.example`, then run `pnpm db:deploy` for any new migration. Phase 4 adds the upload and storage settings (all have defaults) and no migration.
 
 ## Commands
 
-| Command                       | What it does                           |
-| ----------------------------- | -------------------------------------- |
-| `pnpm dev`                    | Runs both apps with reload             |
-| `pnpm dev:api`/`pnpm dev:web` | Runs one app                           |
-| `pnpm check`                  | Formatting, lint, types and unit tests |
-| `pnpm test`                   | Unit tests only (no database needed)   |
-| `pnpm test:db`                | Integration tests against PostgreSQL   |
-| `pnpm test:e2e`               | Browser tests (see below)              |
-| `pnpm build` / `pnpm start`   | Builds and runs the production bundles |
-| `pnpm format`                 | Formats the code                       |
-| `pnpm db:up` / `pnpm db:down` | Starts / stops the Docker database     |
-| `pnpm db:migrate`             | Creates and applies a migration (dev)  |
-| `pnpm db:deploy`              | Applies pending migrations, no prompts |
-| `pnpm db:generate`            | Regenerates the Prisma client          |
-| `pnpm db:studio`              | Opens Prisma Studio to browse the data |
+| Command                       | What it does                                                                             |
+| ----------------------------- | ---------------------------------------------------------------------------------------- |
+| `pnpm dev`                    | Runs both apps with reload                                                               |
+| `pnpm dev:api`/`pnpm dev:web` | Runs one app                                                                             |
+| `pnpm check`                  | Formatting, lint, types and unit tests                                                   |
+| `pnpm test`                   | Unit tests only (no database needed)                                                     |
+| `pnpm test:db`                | Integration tests against PostgreSQL                                                     |
+| `pnpm test:e2e`               | Browser tests (see below)                                                                |
+| `pnpm build` / `pnpm start`   | Builds and runs the production bundles                                                   |
+| `pnpm format`                 | Formats the code                                                                         |
+| `pnpm db:up` / `pnpm db:down` | Starts / stops the Docker database                                                       |
+| `pnpm db:migrate`             | Creates and applies a migration (dev)                                                    |
+| `pnpm db:deploy`              | Applies pending migrations, no prompts                                                   |
+| `pnpm db:generate`            | Regenerates the Prisma client                                                            |
+| `pnpm db:studio`              | Opens Prisma Studio to browse the data                                                   |
+| `pnpm storage:cleanup`        | Reports stored files without documents and documents without files ([details](#cleanup)) |
 
 ## Architecture
 
@@ -62,7 +63,7 @@ Workspace packages export TypeScript source, so there is no package build step. 
 
 ```
 request ID + logging → security headers → CORS → /api/health, /api/health/ready
-  → rate limit → JSON body → /api/auth → feature routes → 404 → error handler
+  → rate limit → JSON body → /api/auth, /api/documents → 404 → error handler
 ```
 
 - `GET /api/health` is the **liveness** check. It makes no database call, so a database outage never gets the API restarted.
@@ -269,9 +270,118 @@ These guards are for the user experience. The API checks the token on every requ
 
 ### Browser tests
 
-`pnpm test:e2e` runs Playwright against a production build of the web app (port 3100, built into `apps/web/.next-e2e`) and the API (port 4100) on `TEST_DATABASE_URL`, with 5-second access tokens. It does not disturb a running `pnpm dev`. Run `pnpm test:db` once first, which creates the test database. It covers registration, staying signed in across a reload, inline errors, protected-route redirects and return paths, open-redirect protection, logout across tabs, silent recovery from an expired access token, and two tabs refreshing at the same moment.
+`pnpm test:e2e` runs Playwright against a production build of the web app (port 3100, built into `apps/web/.next-e2e`) and the API (port 4100) on `TEST_DATABASE_URL`, with 5-second access tokens. It does not disturb a running `pnpm dev`. Run `pnpm test:db` once first, which creates the test database. It covers registration, staying signed in across a reload, inline errors, protected-route redirects and return paths, open-redirect protection, logout across tabs, silent recovery from an expired access token, and two tabs refreshing at the same moment. For documents, it covers:
+
+- uploading eleven PDFs together with one bad file of each kind;
+- paging, and search kept in the URL across a reload;
+- preview, download and confirmed delete;
+- cancelling and retrying an upload;
+- uploading after the access token has expired;
+- the dashboard counts;
+- the navigation on a phone-sized screen.
+
+Uploads go to a temporary directory that is removed afterwards.
 
 Playwright's own Chromium needs `pnpm --filter @pdf-chat/web exec playwright install chromium`. To use an installed Chrome instead: `E2E_BROWSER_CHANNEL=chrome pnpm test:e2e`.
+
+## Documents and storage
+
+### Endpoints
+
+All require `Authorization: Bearer <access token>`. Another user's document answers exactly like a missing one: 404 `NOT_FOUND`.
+
+| Endpoint                      | Does                                                                                      |
+| ----------------------------- | ----------------------------------------------------------------------------------------- |
+| `POST /api/documents`         | Uploads one PDF (multipart, field `file`). 201 with the document                          |
+| `GET /api/documents`          | `?page=&pageSize=&q=&status=`: newest first, filename search, status filter, storage used |
+| `GET /api/documents/:id`      | Metadata. Never includes the storage key                                                  |
+| `GET /api/documents/:id/file` | The PDF, with range requests. `?download=1` for an attachment                             |
+| `DELETE /api/documents/:id`   | Deletes the document and its file. 204                                                    |
+
+One file per request: the web app sends several requests for several files, so each has its own progress, cancel and error. Uploads have their own rate limit per user (`UPLOAD_RATE_LIMIT_MAX` per `UPLOAD_RATE_LIMIT_WINDOW_MS`), on top of the per-IP limit.
+
+### An upload, step by step
+
+1. `requireAuth` runs before anything reads the body. An anonymous upload gets a 401 and its body is never parsed.
+2. A `Content-Length` far over the limit, or one that cannot fit in the remaining quota, is refused before reading.
+3. busboy streams the file part through a check and into storage. Nothing holds the whole file in memory. Storage writes to `.incoming/<random>.part` and renames it to `documents/<random UUID>.pdf` only when complete.
+4. The row is inserted in a transaction that first locks the user's row (`SELECT … FOR UPDATE`), then sums their file sizes. Simultaneous uploads by one user therefore check the quota one after another and cannot overshoot it. If the insert fails, or the quota is full, the stored file is deleted again.
+5. 201 with status `PENDING`, which the UI labels **Uploaded**.
+
+Every refused upload is answered with `Connection: close`, so a client still sending a large file stops instead of uploading the rest for nothing.
+
+### What is checked now, and what waits for Phase 5
+
+| Now, during the request                                             | Error                        |
+| ------------------------------------------------------------------- | ---------------------------- |
+| Declared type is `application/pdf`                                  | 415 `UNSUPPORTED_MEDIA_TYPE` |
+| Starts with `%PDF-`                                                 | 422 `INVALID_FILE`           |
+| Not empty, and `%%EOF` within the last 1 KB (not visibly cut short) | 422 `INVALID_FILE`           |
+| At most `UPLOAD_MAX_BYTES`, counted while streaming                 | 413 `PAYLOAD_TOO_LARGE`      |
+| Fits in `USER_STORAGE_QUOTA_BYTES`                                  | 413 `QUOTA_EXCEEDED`         |
+
+The PDF is not parsed. A file can pass all of these and still be broken, encrypted or image-only; Phase 5's extraction finds those and sets `FAILED`. Page counts, status changes and `POST /api/documents/:id/retry` also arrive in Phase 5. The browser checks type and size before sending, for quick feedback; the API decides.
+
+### Filenames and storage keys
+
+The storage key is generated on the server (`documents/<UUID>.pdf`); nothing from the user is ever part of a path. The local driver also refuses any key outside a strict pattern, and any path that resolves outside its root. The filename shown in the UI is cleaned:
+
+- directory parts are dropped (`../../etc/passwd.pdf` becomes `passwd.pdf`);
+- control, zero-width and bidirectional-override characters are removed;
+- characters reserved on Windows become `_`;
+- it is normalised to NFC, cut to 200 characters, and ends in `.pdf`.
+
+The raw name is kept in `originalFilename` for reference and never returned.
+
+### Serving files
+
+`GET /api/documents/:id/file` sends `Content-Type: application/pdf`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`, `Cache-Control: private, no-store` and a `Content-Disposition` built by the `content-disposition` package, with an ASCII fallback and an RFC 8187 UTF-8 name. Range requests get 206 (one range) or 416; a malformed or multi-range header gets the whole file.
+
+The web app never puts the access token in a URL. It fetches the PDF with the Authorization header, wraps it in a `Blob` typed `application/pdf`, and shows it in an iframe from a `blob:` URL, which can only open in the browser's PDF viewer. The preview loads the whole file; ranges are there for other clients.
+
+### When something fails halfway
+
+| Failure                                          | What is left                                     | Recovery                       |
+| ------------------------------------------------ | ------------------------------------------------ | ------------------------------ |
+| Client aborts, or the file is refused mid-stream | Nothing: the partial file is removed             | none needed                    |
+| Database insert fails after the file is stored   | Nothing: the file is deleted again               | none needed                    |
+| The API process dies mid-upload                  | A `.incoming/*.part` file                        | `pnpm storage:cleanup --apply` |
+| It dies between storing the file and the insert  | A file with no row                               | `pnpm storage:cleanup --apply` |
+| Deleting the file fails after the row is deleted | A file with no row, logged at error with its key | `pnpm storage:cleanup --apply` |
+
+Deletes remove the row first, then the file. The document is gone for the user at once, and a failure can only leave an orphaned file, never a row pointing at nothing.
+
+### Cleanup
+
+```bash
+pnpm storage:cleanup                         # report only (the default)
+pnpm storage:cleanup --apply                 # also delete orphaned and partial files
+pnpm storage:cleanup --min-age-minutes=120   # default 60
+node apps/api/dist/scripts/storage-cleanup.js   # the same, from a production build
+```
+
+It lists stored files that no document points at, partial uploads, and documents whose file is missing. Anything newer than the minimum age is skipped, since it may be an upload in progress. Before deleting, it checks each file again, so a file whose row appeared since the report is kept. Documents without files are only reported: deleting a user's document automatically is not a call a script should make. Restore the file, or delete the document through the API.
+
+### Settings
+
+| Variable                                                | Default                                           |
+| ------------------------------------------------------- | ------------------------------------------------- |
+| `STORAGE_DRIVER`                                        | `local`                                           |
+| `STORAGE_LOCAL_DIR`                                     | `storage` (resolved against `apps/api`)           |
+| `UPLOAD_MAX_BYTES`                                      | 26214400 (25 MiB)                                 |
+| `USER_STORAGE_QUOTA_BYTES`                              | 524288000 (500 MiB); must be ≥ `UPLOAD_MAX_BYTES` |
+| `UPLOAD_RATE_LIMIT_MAX` / `UPLOAD_RATE_LIMIT_WINDOW_MS` | 60 per 15 minutes                                 |
+
+The API refuses a storage directory with a `public` or `static` folder in its path, and fails at startup if it cannot create the directory. Files are created with mode 0600 and folders with 0700. Document code only sees the `FileStorage` interface (`apps/api/src/storage`); an S3-compatible driver would be one more case in `create-file-storage.ts`.
+
+### Known gaps
+
+- **No virus or malware scanning.** Uploaded PDFs are stored and served back to their owner as they are. A scanner (ClamAV, or one from the storage provider) belongs between storing the file and marking the document usable.
+- The quota counts stored file sizes. Phase 5's chunks and vectors are not counted.
+- Only local disk storage. Several API instances need shared storage (the S3 driver), and the per-process rate limits need a shared store.
+- Uploads are not resumable: a dropped connection starts again from zero. Node's default 5-minute request timeout bounds a slow upload (about 85 KB/s for a 25 MB file).
+- A cancel that arrives after the last byte was sent can be too late. The document is then stored anyway; the list refreshes on cancel, so it shows up rather than staying hidden.
+- Chrome's PDF viewer shows the blob's random name in its toolbar, and its own save button uses that name. The page's **Download** button uses the real filename.
 
 ## Adding shadcn/ui components
 
@@ -291,7 +401,7 @@ pnpm dlx shadcn@latest add dialog
 1. **Monorepo setup (done)**
 2. **PostgreSQL and Prisma (done)**
 3. **Authentication (done)**
-4. PDF upload and storage
+4. **PDF upload and storage (done)**
 5. PDF extraction and chunking
 6. Embedding providers
 7. Vector-store interface and mock

@@ -15,6 +15,14 @@ export const ERROR_CODES = [
   /** For example, registering an email that already has an account. */
   "CONFLICT",
   "PAYLOAD_TOO_LARGE",
+  /** The upload would take the account over its storage quota. */
+  "QUOTA_EXCEEDED",
+  /** The upload is not a PDF (declared type). */
+  "UNSUPPORTED_MEDIA_TYPE",
+  /** The upload claims to be a PDF but is empty, not a PDF, or cut short. */
+  "INVALID_FILE",
+  /** The Range header asks for bytes outside the file. */
+  "RANGE_NOT_SATISFIABLE",
   "RATE_LIMITED",
   "INTERNAL_ERROR",
   "SERVICE_UNAVAILABLE",

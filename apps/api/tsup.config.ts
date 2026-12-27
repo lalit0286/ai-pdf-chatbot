@@ -1,7 +1,8 @@
 import { defineConfig } from "tsup";
 
 export default defineConfig({
-  entry: ["src/server.ts"],
+  // The cleanup command ships too, so production can run it: node dist/scripts/storage-cleanup.js
+  entry: ["src/server.ts", "src/scripts/storage-cleanup.ts"],
   format: "esm",
   target: "node22",
   sourcemap: true,

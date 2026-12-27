@@ -1,6 +1,8 @@
-// Browser tests for the auth flows: a real API, a real database and a
+// Browser tests for auth and documents: a real API, a real database and a
 // production build of the web app. Run with `pnpm test:e2e` from the root.
 import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, devices } from "@playwright/test";
 
@@ -13,6 +15,10 @@ const API_PORT = Number(process.env["E2E_API_PORT"] ?? 4100);
 const WEB_PORT = Number(process.env["E2E_WEB_PORT"] ?? 3100);
 export const API_URL = `http://localhost:${API_PORT}`;
 export const WEB_URL = `http://localhost:${WEB_PORT}`;
+/** Uploads go to a temporary directory, never apps/api/storage. Removed in globalTeardown. */
+export const E2E_STORAGE_DIR = path.join(tmpdir(), "pdf-chat-e2e-storage");
+/** Small, so the too-large case needs no big fixture. */
+export const E2E_UPLOAD_MAX_BYTES = 1024 * 1024;
 /** Short, so a test can wait for an access token to expire. */
 export const ACCESS_TOKEN_TTL_SECONDS = 5;
 /** How long until the API rejects it: the lifetime plus its 5-second clock tolerance. */
@@ -54,6 +60,10 @@ export default defineConfig({
         LOGIN_RATE_LIMIT_MAX: "1000",
         REGISTER_RATE_LIMIT_MAX: "1000",
         REFRESH_RATE_LIMIT_MAX: "1000",
+        UPLOAD_RATE_LIMIT_MAX: "1000",
+        STORAGE_LOCAL_DIR: E2E_STORAGE_DIR,
+        UPLOAD_MAX_BYTES: String(E2E_UPLOAD_MAX_BYTES),
+        USER_STORAGE_QUOTA_BYTES: String(20 * E2E_UPLOAD_MAX_BYTES),
       },
     },
     {

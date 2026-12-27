@@ -145,3 +145,21 @@ export async function waitForLockWaiters(db: DatabaseClient, count: number): Pro
   }
   throw new Error(`expected ${count} sessions waiting for a lock`);
 }
+
+/**
+ * Holds `LOCK TABLE documents IN EXCLUSIVE MODE` until the returned function
+ * is called. Reads still run, but every INSERT waits: requests that each
+ * checked the quota pile up at their insert. A test barrier that makes
+ * concurrent uploads truly overlap, so a quota check that does not
+ * serialise them shows up as an overshoot.
+ */
+export async function holdDocumentsInsertLock(url: string): Promise<() => Promise<void>> {
+  const client = new pg.Client({ connectionString: url });
+  await client.connect();
+  await client.query("BEGIN");
+  await client.query("LOCK TABLE documents IN EXCLUSIVE MODE");
+  return async () => {
+    await client.query("COMMIT");
+    await client.end();
+  };
+}

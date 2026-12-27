@@ -5,10 +5,15 @@ import { createDatabaseClient, type DatabaseClient } from "@pdf-chat/database";
 import { apiErrorResponseSchema, healthResponseSchema } from "@pdf-chat/shared";
 import { pino } from "pino";
 import request from "supertest";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { createApp } from "../../app";
 import { loadEnv } from "../../config/env";
 import { BASE_TEST_ENV } from "../../test/test-env";
+import { createTestStorage } from "../../test/test-storage";
+
+const testStorage = await createTestStorage();
+const { storage } = testStorage;
+afterAll(() => testStorage.remove());
 
 const logger = pino({ level: "silent" });
 const clients: DatabaseClient[] = [];
@@ -21,7 +26,7 @@ function buildApp(databaseUrl: string, readyTimeoutMs = 2_000) {
   });
   const db = createDatabaseClient(env.DATABASE_URL);
   clients.push(db);
-  return createApp({ env, logger, db });
+  return createApp({ env, logger, db, storage });
 }
 
 afterEach(async () => {

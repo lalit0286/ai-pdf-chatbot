@@ -3,6 +3,7 @@ import { rateLimit } from "express-rate-limit";
 import type { Request } from "express";
 import type { Env } from "../config/env";
 import { AppError } from "../utils/app-error";
+import { currentUserId } from "./require-auth";
 
 const limited = (message: string) => () => new AppError("RATE_LIMITED", message);
 
@@ -90,4 +91,24 @@ export function authRateLimits(env: AuthLimitEnv) {
     /** Generous, since every page load and open tab refreshes once. */
     refresh: authLimit({ limit: env.REFRESH_RATE_LIMIT_MAX, windowMs }),
   };
+}
+
+/**
+ * Uploads per signed-in user, on top of the general per-IP limit. Mounted
+ * after requireAuth, so the key is the verified user ID: users behind one
+ * NAT do not share a budget, and one user cannot dodge it by changing IP.
+ */
+export function uploadRateLimit(
+  env: Pick<Env, "UPLOAD_RATE_LIMIT_MAX" | "UPLOAD_RATE_LIMIT_WINDOW_MS">,
+) {
+  return rateLimit({
+    windowMs: env.UPLOAD_RATE_LIMIT_WINDOW_MS,
+    limit: env.UPLOAD_RATE_LIMIT_MAX,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    keyGenerator: (req) => `upload:${currentUserId(req)}`,
+    handler: (_req, _res, next) => {
+      next(limited("Too many uploads. Please wait a few minutes and try again.")());
+    },
+  });
 }
