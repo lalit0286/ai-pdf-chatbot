@@ -5,6 +5,11 @@ import {
   validateChunkingSettings,
 } from "@pdf-chat/ai-core";
 import { z } from "zod";
+import {
+  embeddingEnvShape,
+  resolveEmbeddingConfig,
+  type EmbeddingConfig,
+} from "../integrations/embeddings/config";
 
 /**
  * RFC 7518 requires HS256 keys of at least 256 bits: 32 bytes. Length cannot
@@ -118,6 +123,10 @@ const envSchema = z.object({
   PDF_MAX_TEXT_CHARS: z.coerce.number().int().min(1000).default(5_000_000),
   /** Heap limit of the separate process that parses one PDF. */
   PDF_WORKER_MEMORY_MB: z.coerce.number().int().min(192).max(8192).default(512),
+
+  // Embeddings (Phase 6). All optional until EMBEDDING_PROVIDER is set; then
+  // only what that provider needs is required. See integrations/embeddings/config.ts.
+  ...embeddingEnvShape,
 });
 
 const checkedEnvSchema = envSchema.superRefine((env, ctx) => {
@@ -145,6 +154,9 @@ const checkedEnvSchema = envSchema.superRefine((env, ctx) => {
       message: "must be at least UPLOAD_MAX_BYTES",
     });
   }
+  for (const { path, message } of resolveEmbeddingConfig(env).issues) {
+    ctx.addIssue({ code: "custom", path: [path], message });
+  }
   if (env.ACCESS_TOKEN_TTL_SECONDS >= env.REFRESH_TOKEN_TTL_DAYS * 86_400) {
     ctx.addIssue({
       code: "custom",
@@ -155,6 +167,11 @@ const checkedEnvSchema = envSchema.superRefine((env, ctx) => {
 });
 
 export type Env = z.infer<typeof envSchema>;
+
+/** The embedding provider's settings, or undefined when none is configured (allowed in Phase 6). */
+export function embeddingConfigFromEnv(env: Env): EmbeddingConfig | undefined {
+  return resolveEmbeddingConfig(env).config;
+}
 
 /** Parses configuration once at startup, reporting every problem at the same time. */
 export function loadEnv(source: Record<string, string | undefined>): Env {

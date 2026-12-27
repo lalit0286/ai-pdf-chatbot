@@ -12,6 +12,8 @@ export default defineConfig({
     "pdfjs-child": "src/extraction/pdfjs-child.ts",
     "scripts/storage-cleanup": "src/scripts/storage-cleanup.ts",
     "scripts/chunk-pdf": "src/scripts/chunk-pdf.ts",
+    "scripts/embed-compare": "src/scripts/embed-compare.ts",
+    "scripts/embed-search": "src/scripts/embed-search.ts",
   },
   format: "esm",
   target: "node22",

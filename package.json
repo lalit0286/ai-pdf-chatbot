@@ -19,6 +19,7 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "test:db": "pnpm -r --workspace-concurrency=1 test:db",
+    "test:embeddings:live": "pnpm --filter @pdf-chat/api test:embeddings:live",
     "test:e2e": "pnpm --filter @pdf-chat/web test:e2e",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
@@ -30,7 +31,9 @@
     "db:deploy": "pnpm --filter @pdf-chat/database run migrate:deploy",
     "db:studio": "pnpm --filter @pdf-chat/database run studio",
     "storage:cleanup": "pnpm --filter @pdf-chat/api storage:cleanup",
-    "chunk:pdf": "pnpm --filter @pdf-chat/api chunk:pdf"
+    "chunk:pdf": "pnpm --filter @pdf-chat/api chunk:pdf",
+    "embed:compare": "pnpm --filter @pdf-chat/api embed:compare",
+    "embed:search": "pnpm --filter @pdf-chat/api embed:search"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

@@ -2,7 +2,7 @@
 
 Upload PDFs, ask questions, and get streamed answers that cite the passages they came from.
 
-**Status: Phase 5 of 12.** Accounts work, and signed-in users can upload PDFs, see them listed, preview, download and delete them, within a per-user storage quota. A background worker extracts each PDF's text and splits it into chunks, which the document page shows. Documents end at **Text extracted**: nothing is searchable yet, because embeddings and vector search arrive in Phases 6 and 7. There are no AI calls yet.
+**Status: Phase 6 of 12.** Accounts work, and signed-in users can upload PDFs, see them listed, preview, download and delete them, within a per-user storage quota. A background worker extracts each PDF's text and splits it into chunks, which the document page shows. Phase 6 adds [embedding providers](#embeddings) (Gemini, OpenAI-compatible such as Ollama) and two command-line tools to try them. The app itself does not embed yet: documents still end at **Text extracted**, and vector storage and search arrive in Phase 7.
 
 ## Requirements
 
@@ -10,7 +10,7 @@ Upload PDFs, ask questions, and get streamed answers that cite the passages they
 - pnpm 10 (`npm install -g pnpm@10`)
 - PostgreSQL 18: Docker with Compose v2 is the easiest way, or [your own server](#using-your-own-postgresql)
 
-No API key is needed yet.
+No API key is needed to run the app. The [embedding tools](#the-learning-tools) need a provider: a Gemini or OpenAI key, or a free local [Ollama](#setup-b-ollama-free-and-local).
 
 ## Setup
 
@@ -24,7 +24,7 @@ pnpm dev         # web on http://localhost:3000, API on http://localhost:4000, a
 
 Open http://localhost:3000. It should say **API connected** and offer **Create an account**. After registering you land on `/dashboard`; **Documents** in the sidebar is where PDFs are uploaded. With the default settings they are stored in `apps/api/storage/`, which git ignores. Stop the API and the page switches to an error within about 10 seconds. http://localhost:4000/api/health/ready answers 200 when the database is reachable and 503 when it is not.
 
-**Upgrading from an earlier phase?** Your `.env` predates the new settings, and the API refuses to start without `DATABASE_URL` and `JWT_SECRET`. Run `pnpm setup:env`: it lists the variables your file is missing. Copy them from `.env.example`, then run `pnpm db:deploy` for any new migration. Phase 4 added the upload and storage settings. Phase 5 adds a migration (`pnpm db:deploy`) and the [processing settings](#processing-settings), which all have defaults.
+**Upgrading from an earlier phase?** Your `.env` predates the new settings, and the API refuses to start without `DATABASE_URL` and `JWT_SECRET`. Run `pnpm setup:env`: it lists the variables your file is missing. Copy them from `.env.example`, then run `pnpm db:deploy` for any new migration. Phase 4 added the upload and storage settings. Phase 5 adds a migration (`pnpm db:deploy`) and the [processing settings](#processing-settings), which all have defaults. Phase 6 adds the optional [embedding settings](#embedding-settings), commented out in `.env.example`, and no migration.
 
 ## Commands
 
@@ -46,18 +46,21 @@ Open http://localhost:3000. It should say **API connected** and offer **Create a
 | `pnpm db:studio`              | Opens Prisma Studio to browse the data                                                   |
 | `pnpm storage:cleanup`        | Reports stored files without documents and documents without files ([details](#cleanup)) |
 | `pnpm chunk:pdf <file.pdf>`   | Prints a PDF's chunks and statistics, no database needed ([details](#the-learning-tool)) |
+| `pnpm embed:compare`          | Embeds sentences, prints their similarities ([details](#the-learning-tools))             |
+| `pnpm embed:search <pdf> "q"` | Searches one PDF by meaning, in memory ([details](#the-learning-tools))                  |
+| `pnpm test:embeddings:live`   | Provider contract against the real provider; only with `EMBEDDING_LIVE_TEST=1`           |
 
 ## Architecture
 
 Dependencies point one way: apps depend on packages, never the reverse.
 
-| Package             | Responsibility                                                    |
-| ------------------- | ----------------------------------------------------------------- |
-| `apps/web`          | Next.js UI. Talks to the API over HTTP only                       |
-| `apps/api`          | Express API and the background worker: HTTP, auth, jobs, adapters |
-| `packages/shared`   | Zod schemas and types that form the contract between web and API  |
-| `packages/ai-core`  | RAG steps with no I/O: text cleaning and chunking (Phase 5)       |
-| `packages/database` | Prisma schema, migrations, client and ownership-scoped queries    |
+| Package             | Responsibility                                                                                                           |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `apps/web`          | Next.js UI. Talks to the API over HTTP only                                                                              |
+| `apps/api`          | Express API and the background worker: HTTP, auth, jobs, adapters (embedding providers in `src/integrations/embeddings`) |
+| `packages/shared`   | Zod schemas and types that form the contract between web and API                                                         |
+| `packages/ai-core`  | RAG steps with no I/O: cleaning, chunking, the embedding interface and vector maths                                      |
+| `packages/database` | Prisma schema, migrations, client and ownership-scoped queries                                                           |
 
 Workspace packages export TypeScript source, so there is no package build step. `tsup` bundles them into the API and Next.js compiles them into the web app.
 
@@ -84,7 +87,7 @@ Every failure leaves through `middleware/error-handler.ts` in one shape:
 
 | File                  | Read by         | Contains                                            |
 | --------------------- | --------------- | --------------------------------------------------- |
-| `.env`                | `apps/api` only | Server settings and, later, secrets                 |
+| `.env`                | `apps/api` only | Server settings and secrets (the embedding API key) |
 | `apps/web/.env.local` | `apps/web` only | `NEXT_PUBLIC_API_URL`, which is visible in browsers |
 
 The files are separate so that API keys are never loaded into the Next.js process. Every variable is documented in the matching `.env.example`. The API validates them at startup and exits with a list of problems if any are wrong.
@@ -397,16 +400,16 @@ After an upload, a separate **worker process** reads the PDF, extracts its text 
 
 ### Statuses
 
-| Status       | Label in the UI     | Means                                                                                      |
-| ------------ | ------------------- | ------------------------------------------------------------------------------------------ |
-| `PENDING`    | **Queued**          | Uploaded, and its job is waiting for a worker                                              |
-| `PROCESSING` | **Extracting text** | A worker is on it (or was, and died: see below)                                            |
-| `EXTRACTED`  | **Text extracted**  | Text and chunks are saved. **Not searchable yet**: embeddings come in Phase 6, search in 7 |
-| `FAILED`     | **Failed**          | With a readable reason. **Retry** queues it again                                          |
-| `READY`      | **Ready**           | Not used yet: Phase 7 sets it once the chunks are embedded and searchable                  |
+| Status       | Label in the UI     | Means                                                                                   |
+| ------------ | ------------------- | --------------------------------------------------------------------------------------- |
+| `PENDING`    | **Queued**          | Uploaded, and its job is waiting for a worker                                           |
+| `PROCESSING` | **Extracting text** | A worker is on it (or was, and died: see below)                                         |
+| `EXTRACTED`  | **Text extracted**  | Text and chunks are saved. **Not searchable yet**: embedding and search come in Phase 7 |
+| `FAILED`     | **Failed**          | With a readable reason. **Retry** queues it again                                       |
+| `READY`      | **Ready**           | Not used yet: Phase 7 sets it once the chunks are embedded and searchable               |
 
 ```
-upload ──► PENDING ──► PROCESSING ──► EXTRACTED            (Phase 6 continues from here)
+upload ──► PENDING ──► PROCESSING ──► EXTRACTED            (Phase 7 continues from here)
                            │
                            └──► FAILED ──retry──► PENDING
 ```
@@ -486,13 +489,13 @@ Boundaries come from `Intl.Segmenter`, so sentences and words work in Hindi ("�
 
 **Chunks never cross pages**, so every chunk has exactly one page number and a citation is always exact. The cost: a sentence that runs over a page break is split into two chunks with no overlap between them, and a page with only a few lines becomes a small chunk with little context.
 
-Each chunk stores its index, page, text, its offsets in the page's cleaned text, its length and its overlap. The document stores the settings used (`{ size, overlap, lengthUnit, version }`). After a settings change, or a new chunker version, old documents can be recognised and reprocessed with **Retry**. Sizes are in **characters** (Unicode code points). Embedding models count **tokens**, about 4 characters of English each and fewer for Hindi, so the length function is a parameter, and Phase 6 can pass the embedding model's real tokenizer.
+Each chunk stores its index, page, text, its offsets in the page's cleaned text, its length and its overlap. The document stores the settings used (`{ size, overlap, lengthUnit, version }`). After a settings change, or a new chunker version, old documents can be recognised and reprocessed with **Retry**. Sizes are in **characters** (Unicode code points). Embedding models count **tokens**, about 4 characters of English each and fewer for Hindi, so the length function is a parameter. Phase 6 adds a token estimate that can be passed instead; see [token counting](#token-counting) for why it is an estimate and how the app keeps chunks within the model's limit.
 
 ### The learning tool
 
 ```bash
 pnpm chunk:pdf ~/Downloads/some.pdf --size 500 --overlap 50
-pnpm chunk:pdf some.pdf --length tokens --size 250   # estimated tokens instead of characters
+pnpm chunk:pdf some.pdf --length tokens --size 250   # estimated tokens (see Token counting) instead of characters
 pnpm chunk:pdf some.pdf --page 3 --raw               # page 3's text before and after cleaning
 pnpm chunk:pdf some.pdf --stats-only
 node apps/api/dist/scripts/chunk-pdf.js some.pdf     # the same, from a production build
@@ -520,9 +523,271 @@ All are validated at startup: the API and the worker refuse to start with, say, 
 - **Reading order is guessed from positions.** Two-column pages may interleave lines; tables come out as runs of cells; headers, footers and page numbers stay in the text.
 - **Sentence detection is rule-based**: "Dr. Smith" can be split after "Dr.".
 - **A mixed PDF** (some text pages, some scanned) succeeds; its scanned pages are simply missing.
-- **Character counts are an estimate of tokens.** Phase 6 should measure chunks with the embedding model's tokenizer.
+- **Chunks are sized in characters**, not tokens. Phase 6 checks at startup that the chunk size fits the embedding model ([token counting](#token-counting)).
 - **Recovery takes time:** a killed worker's job is retried after 30 to 90 seconds, and a job lost any other way within about 2 minutes (the sweep).
 - Changing the chunk settings does not reprocess existing documents by itself.
+
+## Embeddings
+
+Phase 6 adds the **embedding provider**: the piece that turns a chunk of text into a vector, so that Phase 7 can store vectors and search them by meaning. Nothing in the app calls it yet. The worker still stops at **Text extracted**, because there is nowhere to keep vectors until Phase 7. Two command-line tools let you try it on your own sentences and PDFs now.
+
+### The ideas, with small numbers
+
+**1. An embedding** is a list of numbers that stands for a text's meaning: 768 numbers for this app's default model. Picture just three, with made-up meanings "animal", "pet" and "vehicle":
+
+| text   | vector              |
+| ------ | ------------------- |
+| cat    | `[0.9, 0.8, 0.1]`   |
+| kitten | `[0.85, 0.75, 0.2]` |
+| car    | `[0.1, 0.2, 0.95]`  |
+
+Real dimensions have no labels like these. The model learned them by reading pairs during training: a question with the passage that answers it, a sentence with its paraphrase or translation. Each matching pair was pulled closer together and each random pair pushed apart. Millions of such pairs can only all be satisfied by placing texts by what they mean, so "cat" and "kitten" end up close and "car" far away.
+
+**2. Measuring closeness**, worked by hand on those vectors:
+
+- **Dot product** multiplies matching numbers and adds them up: cat·kitten = 0.9×0.85 + 0.8×0.75 + 0.1×0.2 = 0.765 + 0.6 + 0.02 = **1.385**, and cat·car = 0.09 + 0.16 + 0.095 = **0.345**.
+- **Length** (norm) is ‖v‖ = √(sum of squares): ‖cat‖ = √(0.81 + 0.64 + 0.01) = √1.46 = 1.2083, ‖kitten‖ = √1.325 = 1.1511, ‖car‖ = √0.9525 = 0.9760.
+- **Cosine similarity** is the dot product divided by both lengths, which leaves only the angle: cat/kitten = 1.385 / (1.2083 × 1.1511) = **0.9958**, cat/car = 0.345 / (1.2083 × 0.9760) = **0.2926**. 1 means the same direction, 0 unrelated, −1 opposite.
+- **Euclidean distance** is the straight line between the points: cat to kitten, the differences are (0.05, 0.05, −0.1), so √(0.0025 + 0.0025 + 0.01) = **0.1225**. Cat to car is **1.3124**. Smaller is closer.
+
+All three rank results the same way when every vector has **length 1** (is _normalized_). Then the dot product _is_ the cosine, and distance² = 2 − 2·cosine. After normalizing, cat to kitten is √(2 − 2 × 0.9958) = 0.0918. Without normalizing they can disagree. Take the query `[1, 0, 0]`, a near match `[0.9, 0.1, 0]` (cosine 0.994, dot 0.9) and a long vector 45° away, `[5, 5, 0]` (cosine 0.707, dot 5). The dot product prefers the worse match just because it is longer. **This app normalizes every vector it receives**, so the choice of measure stops mattering. Phase 7 can use the dot product, which is the cheapest of the three.
+
+**3. Embedding models vs generation models.**
+
+|           | Embedding model                                                           | Generation model (Phase 9)                    |
+| --------- | ------------------------------------------------------------------------- | --------------------------------------------- |
+| Input     | text                                                                      | text (a prompt)                               |
+| Output    | one fixed-size vector                                                     | new text, token by token                      |
+| Priced on | input tokens only, e.g. $0.20 per million (gemini-embedding-2, paid tier) | input and output tokens, at a far higher rate |
+| Used      | once per chunk at upload, once per question                               | once per answer                               |
+
+For a sense of scale, a 300-page PDF is about 200,000 tokens. Embedding it once costs about 200,000 × $0.20 / 1,000,000 = **$0.04** on gemini-embedding-2's paid tier, and $0.004 with OpenAI's text-embedding-3-small ($0.02 per million). A RAG app needs both kinds of model. Embeddings _find_ the few passages that matter among thousands, cheaply. The generation model _writes_ the answer from those passages. It could not read all thousand chunks for every question, and an embedding model cannot write.
+
+**4. Dimensions** are how many numbers each vector has. More dimensions can hold finer distinctions; fewer are cheaper. Stored as 4-byte floats, a 768-dimension vector takes 3 KB and a 3072-dimension one 12 KB. For 100,000 chunks that is 307 MB against 1.2 GB, and every search compares that many more numbers. Models trained with _Matryoshka_ representation learning (gemini-embedding-2, text-embedding-3-*, EmbeddingGemma) put the most important information first, so a vector can be cut to its first 768 numbers and renormalized for a small loss in quality. Google recommends 768, 1536 or 3072. This app uses **768**.
+
+**5. Vectors from different models can never be compared.** Each model invents its own coordinate system while training. The same "cat" might be `[0.9, 0.8, 0.1]` in model A and `[0.1, −0.7, 0.6]` in model B. Comparing them gives a cosine of 0.9 × 0.1 + 0.8 × (−0.7) + 0.1 × 0.6 = −0.41 (before dividing by the lengths): "unrelated", for the same word. Position 17 in one model means nothing in another, even when the lengths match. The same applies to one model at different dimensions, or with different input formatting. So every provider has an [embedding space id](#embedding-spaces), and Phase 7 will refuse to mix vectors from two spaces.
+
+**6. Questions and documents are embedded differently by some models.** A question ("How do I reset my password?") is short and asks; the passage that answers it ("Open Settings, choose Security, then…") is long and states. These are _asymmetric_ models: trained to bring a question close to its answer, not to other questions like it. To make that work, they need to be told which side a text is on. gemini-embedding-2 and EmbeddingGemma take a prefix (`task: search result | query: …` for questions, `title: none | text: …` for passages). nomic-embed-text uses `search_query:` and `search_document:`. gemini-embedding-001 takes a task type in the request. A question embedded as a document drifts towards other questions. That is why the interface has separate `embedQuery` and `embedDocuments` methods, and why the formatting is part of the embedding space.
+
+### The interface
+
+`packages/ai-core` defines what every provider does. It contains no I/O of its own:
+
+```ts
+interface EmbeddingProvider {
+  readonly info: EmbeddingModelInfo; // provider, endpoint, model, dimensions, limits, input format
+  readonly spaceId: string; // see "Embedding spaces"
+  embedDocuments(
+    texts: readonly string[],
+    options?: { signal?: AbortSignal },
+  ): Promise<DocumentEmbeddings>;
+  embedQuery(text: string, options?: { signal?: AbortSignal }): Promise<QueryEmbedding>;
+}
+```
+
+The result holds one unit-length vector per text, in input order; the token `usage` when the provider reports it for every request; and `stats` (requests, retries, our token estimate). Aborting the signal stops waiting, cancels requests in flight and starts no new ones. Failures are an `EmbeddingError` with a `kind` and a `temporary` flag ([below](#errors)).
+
+The package also has the vector maths, written out by hand in `embeddings/vector.ts`: `dotProduct`, `norm`, `normalize`, `cosineSimilarity` and `euclideanDistance`. They throw on vectors of different lengths, empty or all-zero vectors, and NaN or Infinity. `norm` scales before squaring, so very large or very small numbers neither overflow nor vanish.
+
+#### Embedding spaces
+
+`embeddingSpaceId()` names everything that makes vectors incompatible:
+
+```
+embedding-space/v1/provider=gemini/endpoint=generativelanguage.googleapis.com/model=gemini-embedding-2/dimensions=768/input=gemini-task-prefix-v1/normalized=l2
+```
+
+The endpoint is included because one model name on two servers is not guaranteed to be the same weights. A false "different" costs a re-embedding; a false "same" silently gives wrong answers. `v1` changes if what the client does to vectors (today: normalizing) ever changes.
+
+### Providers
+
+All in `apps/api/src/integrations/embeddings`. Each adapter only speaks its provider's protocol. Everything else is in `embedding-client.ts`, shared by all of them.
+
+| `EMBEDDING_PROVIDER` | Covers                                                                                                                                                                                                                           | Key                           | Default model                           |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | --------------------------------------- |
+| `gemini`             | Google's Gemini API (`models.batchEmbedContents`)                                                                                                                                                                                | required                      | `gemini-embedding-2`, 768 dimensions    |
+| `openai-compatible`  | OpenAI, and any server with an OpenAI-style `/v1/embeddings`: Ollama, LM Studio, vLLM                                                                                                                                            | OpenAI: required. Local: none | OpenAI's `text-embedding-3-small`, 1536 |
+| `fake`               | **Automated tests only.** Hashes words into a vector: no understanding of meaning ("car" and "automobile" are unrelated; "good" and "not good" are close). Refused unless `NODE_ENV=test`, at startup and again when building it | none                          | `fake-lexical-v1`, 64                   |
+
+**Why `gemini-embedding-2` is the default.** It is Google's current stable embedding model (April 2026). `gemini-embedding-001` is due to shut down in May 2028, and `text-embedding-004` has already gone. Its 8,192-token input holds a 1,000-character chunk many times over. Its smaller sizes are normalized by the API, and the free tier lets you learn without paying. It is also the only provider here that can be told _not_ to truncate (`autoTruncate: false`), so an over-long text fails instead of being quietly cut. The trade-offs: on the free tier Google may use your text to improve its products ([below](#what-leaves-your-machine)), and on the paid tier it costs 10 times as much as OpenAI's text-embedding-3-small. For private documents, use the [local setup](#setup-b-ollama-free-and-local) instead.
+
+**Known models.** The app knows each one's dimensions, input limit and formatting (`catalog.ts`, with links to their docs, checked 27 December 2026):
+
+| Model                    | Where           | Dimensions                | Input limit | Formatting                                               |
+| ------------------------ | --------------- | ------------------------- | ----------- | -------------------------------------------------------- |
+| `gemini-embedding-2`     | Gemini          | 768 (128 to 3072)         | 8,192       | `task: search result \| query:` / `title: none \| text:` |
+| `gemini-embedding-001`   | Gemini          | 768 (128 to 3072)         | 2,048       | task types `RETRIEVAL_QUERY` / `RETRIEVAL_DOCUMENT`      |
+| `text-embedding-3-small` | OpenAI          | 1536 (shorter on request) | 8,192       | none                                                     |
+| `text-embedding-3-large` | OpenAI          | 3072 (shorter on request) | 8,192       | none                                                     |
+| `embeddinggemma`         | Ollama (622 MB) | 768 (128 to 768)          | 2,048       | same prefixes as gemini-embedding-2                      |
+| `nomic-embed-text`       | Ollama (274 MB) | 768                       | 2,048       | `search_query:` / `search_document:` (mostly English)    |
+| `bge-m3`                 | Ollama (1.2 GB) | 1024                      | 8,192       | none                                                     |
+| `qwen3-embedding:0.6b`   | Ollama (639 MB) | 1024 (32 to 1024)         | 32,768      | an instruction before queries only                       |
+
+Any other model works through `openai-compatible` if you give `EMBEDDING_DIMENSIONS` and `EMBEDDING_MAX_INPUT_TOKENS`. It is then embedded without any prefix, so check its model card.
+
+### Setup A: Gemini (hosted, with an API key)
+
+1. Sign in at https://aistudio.google.com/apikey and create an API key.
+2. Add to the root `.env` (never `apps/web/.env.local`):
+   ```bash
+   EMBEDDING_PROVIDER=gemini
+   EMBEDDING_API_KEY=your-key
+   ```
+3. Run `pnpm embed:compare`. It prints a similarity table, and the tokens and time it took.
+4. Optionally, `EMBEDDING_LIVE_TEST=1 pnpm test:embeddings:live` runs the provider contract against the real API. It sends a few short test sentences.
+
+The key is read only by the API process, sent only in the `x-goog-api-key` header (never in a URL), redacted from logs, and replaced in any error message that quotes it. `.env` is git-ignored.
+
+### Setup B: Ollama (free and local)
+
+1. Install Ollama from https://ollama.com/download (on macOS, the app or `brew install ollama`). The app starts the server; otherwise run `ollama serve`.
+2. Download a model (EmbeddingGemma needs Ollama 0.11.10 or later):
+   ```bash
+   ollama pull embeddinggemma
+   ```
+3. Check that it answers:
+   ```bash
+   curl http://localhost:11434/v1/embeddings -d '{"model":"embeddinggemma","input":["hello"]}'
+   ```
+4. Add to the root `.env`:
+   ```bash
+   EMBEDDING_PROVIDER=openai-compatible
+   EMBEDDING_BASE_URL=http://localhost:11434/v1
+   EMBEDDING_MODEL=embeddinggemma
+   ```
+5. Run `pnpm embed:compare`.
+
+No key is needed. EmbeddingGemma's 2,048-token limit fits the default 1,000-character chunks, even in Hindi (see [token counting](#token-counting)). For larger chunks, `bge-m3` takes 8,192 tokens.
+
+### What leaves your machine
+
+Embedding sends the **full text** of every chunk and question to the provider. Nothing else from the app is sent: no filenames, user IDs or other documents.
+
+| Provider                  | Text goes to                       | What the provider does with it                                                                                                                                                                                        |
+| ------------------------- | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Gemini, free tier         | Google                             | Used "to provide, improve, and develop Google products and services and machine learning technologies"; human reviewers may read it. [Terms, unpaid services](https://ai.google.dev/gemini-api/terms#data-use-unpaid) |
+| Gemini, paid tier         | Google                             | Not used to improve products. Paid means a key from a Cloud project with billing turned on. [Terms, paid services](https://ai.google.dev/gemini-api/terms#data-use-paid)                                              |
+| OpenAI                    | OpenAI                             | Not used for training unless you opt in; kept up to 30 days for abuse monitoring. [Your data](https://platform.openai.com/docs/guides/your-data)                                                                      |
+| Ollama on `localhost`     | nowhere: it stays on your computer | "We don't see your prompts or data when you run locally." Ollama's _cloud_ models are different: avoid them for private documents. [Privacy policy](https://ollama.com/privacy)                                       |
+| Another compatible server | that server                        | Its own terms. The API refuses to send a key over plain `http://` to anything but `localhost`                                                                                                                         |
+
+Both learning tools print a warning that names the destination before sending anything. **Do not put confidential documents through Gemini's free tier.**
+
+### Reliability
+
+Built once, in `embedding-client.ts`, and used by every provider:
+
+| Concern        | What happens                                                                                                                                                                                                                                                                       |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Batching       | Texts are grouped in order into as few requests as both limits allow: `EMBEDDING_BATCH_SIZE` texts, and the model's tokens per request (OpenAI: 300,000). Gemini and Ollama do not document a token limit, so the app caps requests at 100,000. Less the safety margin, both cases |
+| Over-long text | Measured **before** sending. A text over the limit fails with `input_too_long`, naming its position, and **no request is made** for any of the texts. A provider never gets the chance to truncate it                                                                              |
+| Empty text     | Refused before sending (`invalid_request`)                                                                                                                                                                                                                                         |
+| Timeouts       | `EMBEDDING_TIMEOUT_MS` per request. Each retry gets its own                                                                                                                                                                                                                        |
+| Concurrency    | At most `EMBEDDING_CONCURRENCY` requests in flight per provider instance, across all calls                                                                                                                                                                                         |
+| Retries        | **Only** for rate limits (429) and server errors (5xx), up to `EMBEDDING_MAX_RETRIES`. Backoff starts at 500 ms and doubles up to 30 s; the jitter waits between half and all of that, so workers that failed together do not retry together                                       |
+| Retry-After    | Honoured: `retry-after-ms` (OpenAI), `Retry-After` in seconds or as a date, Gemini's `RetryInfo.retryDelay`. A wait over 60 s fails now as temporary and leaves the retry to the job system                                                                                        |
+| No retry       | Bad key, invalid request, exhausted quota (Gemini's daily quota, OpenAI's `insufficient_quota` and billing errors, HTTP 402), over-long input, invalid response. Timeouts and network errors are not retried in-process either, but are _temporary_ for the job system             |
+| Validation     | Every response: the count, OpenAI's `index` order (each index exactly once), the dimensions, finite numbers, not all zeros. Then every vector is normalized                                                                                                                        |
+| Cancellation   | Through the signal. One failed batch cancels the others; the caller gets the first error                                                                                                                                                                                           |
+| Redirects      | Refused, so a key is never forwarded to another host                                                                                                                                                                                                                               |
+| Logs           | Per batch: provider, model, kind (document or query), batch size, estimated and reported tokens, latency, retries. **Never text, vectors or keys.** A provider error that quotes the input is withheld (_"it quoted the input"_) and a key in it is replaced                       |
+
+#### Errors
+
+| `kind`             | Temporary | Example                                 |
+| ------------------ | --------- | --------------------------------------- |
+| `rate_limited`     | yes       | 429, per-minute limit                   |
+| `server_error`     | yes       | 500, 503                                |
+| `timeout`          | yes       | no answer within `EMBEDDING_TIMEOUT_MS` |
+| `network`          | yes       | connection refused, DNS failure         |
+| `cancelled`        | yes       | shutdown: run the job again             |
+| `quota_exhausted`  | no        | daily quota, billing, 402               |
+| `authentication`   | no        | wrong or missing key (Gemini sends 400) |
+| `invalid_request`  | no        | unknown model, empty text               |
+| `input_too_long`   | no        | over the model's limit                  |
+| `invalid_response` | no        | wrong dimensions, malformed JSON        |
+
+`isTemporaryEmbeddingError(error)` is what Phase 7's job will use: temporary means throw, so the queue retries later; permanent means mark the document `FAILED`.
+
+### Token counting
+
+Models limit input in **tokens**, and each counts them with its own tokenizer. Google publishes no offline Gemini tokenizer, and every Ollama model has its own. So the app **estimates**, deliberately on the high side (`packages/ai-core/src/text/tokens.ts`):
+
+| Piece                           | Counted as  |
+| ------------------------------- | ----------- |
+| a word of ASCII letters         | ⌈letters/4⌉ |
+| each digit or ASCII punctuation | 1           |
+| a single space                  | 0           |
+| any other run of whitespace     | 1           |
+| any other character (é, न, 字)  | 1 each      |
+| characters such as emoji        | 2 each      |
+
+English comes out about 15% above real counts. Hindi and most other scripts count as one token per character: well above Gemini's count, and close to OpenAI's. On top of the estimate, a text may use only **90%** of the model's limit with Gemini, which refuses over-long input anyway. With every other provider it gets **80%**, because nothing else stops truncation: Ollama's own API truncates by default, and its `/v1` endpoint does not document what it does. When the provider reports a higher count than the estimate, the client logs it.
+
+The estimate is also a [chunker length measure](#chunking) (`tokenEstimate`), and `pnpm chunk:pdf --length tokens` now uses it.
+
+The chunks themselves are still measured in **characters** (`CHUNK_SIZE`). At startup, the API and the worker check that a chunk of `CHUNK_SIZE` non-Latin characters, at one token each, plus the document prefix, fits the configured model. If it does not, they log a warning with the largest size that fits. With `embeddinggemma`, for example, 2,048 tokens less 20% leaves 1,638; less the 7-token prefix, 1,631 characters.
+
+### Embedding settings
+
+| Variable                     | Default                                         | Notes                                                             |
+| ---------------------------- | ----------------------------------------------- | ----------------------------------------------------------------- |
+| `EMBEDDING_PROVIDER`         | none                                            | `gemini`, `openai-compatible`, or `fake` (tests only)             |
+| `EMBEDDING_API_KEY`          | none                                            | Required for Gemini and OpenAI; not for local servers             |
+| `EMBEDDING_MODEL`            | `gemini-embedding-2` / `text-embedding-3-small` | Required for compatible servers other than OpenAI                 |
+| `EMBEDDING_DIMENSIONS`       | the model's default                             | Within the model's range; required for unknown models             |
+| `EMBEDDING_BASE_URL`         | Gemini's or OpenAI's API                        | Ollama: `http://localhost:11434/v1`                               |
+| `EMBEDDING_MAX_INPUT_TOKENS` | the model's limit                               | May only lower a known model's limit; required for unknown models |
+| `EMBEDDING_BATCH_SIZE`       | 100, or the model's maximum if lower            | Gemini at most 100, OpenAI 2,048                                  |
+| `EMBEDDING_CONCURRENCY`      | 2                                               | 1 to 16                                                           |
+| `EMBEDDING_TIMEOUT_MS`       | 30000                                           | 1,000 to 600,000                                                  |
+| `EMBEDDING_MAX_RETRIES`      | 4                                               | 0 to 10                                                           |
+
+All are optional in Phase 6. Once `EMBEDDING_PROVIDER` is set, the API and the worker validate them at startup, require only what that provider needs, and list every problem without echoing any value. An empty value (`EMBEDDING_MODEL=`) counts as unset. Phase 7 will make a provider required.
+
+### The learning tools
+
+Neither needs a database, a server or a login: only the `.env` settings above. Both print, before sending, a warning that names where the text goes, and afterwards the tokens (reported and estimated), requests, retries and time.
+
+```bash
+pnpm embed:compare                           # built-in sentences: paraphrases, unrelated, opposites, English/Hindi
+pnpm embed:compare --file my-sentences.txt   # one sentence per line, # for comments
+pnpm embed:search ~/Downloads/some.pdf "What is the refund policy?"
+pnpm embed:search some.pdf "question" --top 10 --size 800 --overlap 100
+node apps/api/dist/scripts/embed-compare.js  # the same, from a production build
+```
+
+`embed:compare` prints a cosine similarity table for all the sentences, then the pairs worth comparing: two paraphrases, a translation, opposite meanings, two unrelated pairs. Each pair shows its rank among all pairs. Things to look for:
+
+- **Paraphrases** share almost no words ("The cat sat on the mat." / "A kitten was resting on the rug.") and should still rank near the top. That is meaning, not word overlap.
+- **Opposites** ("wonderful" / "terrible" film) usually score _high_: they are about the same thing. Embeddings measure topic far more than truth or sentiment, a known limitation of search by similarity.
+- **The translation pair** should score well above the unrelated pairs if the model is multilingual. `nomic-embed-text`, trained mostly on English, may not manage it.
+- **Absolute numbers differ by model.** Some put unrelated text at 0.1, others at 0.5, so compare pairs with each other, never with a fixed threshold.
+
+`embed:search` runs the Phase 5 extraction, cleaning and chunking on one PDF, embeds every chunk and the question in memory, and prints the closest chunks with their scores, pages and chunk numbers, then the best, median and worst scores. By default it refuses a PDF of over 300 chunks (`--max-chunks`), to limit what it sends and spends.
+
+### Tests
+
+| What                                                                                                                                                                                                                                                                  | Where                                                                                                 | In `pnpm check`                                           |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| Vector maths, including invalid input                                                                                                                                                                                                                                 | `packages/ai-core/src/embeddings/vector.test.ts`                                                      | yes                                                       |
+| Space ids, batching, validation, error kinds, token estimate                                                                                                                                                                                                          | `packages/ai-core/src/embeddings/embeddings.test.ts`, `text/tokens.test.ts`                           | yes                                                       |
+| The provider contract: every provider must pass it                                                                                                                                                                                                                    | `provider-contract.ts`, run by `contract.test.ts` for the fake, Gemini and OpenAI-compatible adapters | yes                                                       |
+| Both adapters against a local fake HTTP server: success, batching by count and tokens, order, rate limit, Retry-After, server errors, timeout, bad key, quota, wrong dimensions, malformed responses, cancellation, network failure; no key or text in logs or errors | `adapters.test.ts`                                                                                    | yes                                                       |
+| Configuration, and the fake refused outside tests                                                                                                                                                                                                                     | `config.test.ts`, `fake.test.ts`                                                                      | yes                                                       |
+| The contract against the real configured provider                                                                                                                                                                                                                     | `embeddings.live.test.ts`                                                                             | **no**: `EMBEDDING_LIVE_TEST=1 pnpm test:embeddings:live` |
+
+`pnpm check` needs no network and no key: every adapter test talks to a server on `127.0.0.1` started by the test.
+
+### Known gaps
+
+- **Gemini was not tested live** during Phase 6, because no key was available. The request follows Google's current REST reference (options nested in `embedContentConfig`), and an invalid key and quota errors are classified from Google's documented error format. Run the live test once with your key to confirm both.
+- Gemini's per-request limits (100 texts, 100,000 tokens) are conservative caps chosen by the app: the current docs do not state them. Ollama's are the app's own too.
+- Token counts are estimates (above). OpenAI's own tokenizer could make counts exact for OpenAI models; it is not used, to keep one rule for every provider.
+- Ollama's `/v1/embeddings` truncation behaviour is undocumented. Only the app's 80% margin guards against it.
+- Concurrency is limited per process. Several workers share the provider's rate limit only through retries.
+- Usage and cost are logged, not stored.
 
 ## Adding shadcn/ui components
 
@@ -544,7 +809,7 @@ pnpm dlx shadcn@latest add dialog
 3. **Authentication (done)**
 4. **PDF upload and storage (done)**
 5. **PDF extraction and chunking (done)**
-6. Embedding providers
+6. **Embedding providers (done)**
 7. Vector-store interface and mock
 8. RAG retrieval
 9. LLM integration and streaming

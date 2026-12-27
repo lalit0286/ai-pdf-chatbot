@@ -15,8 +15,11 @@
     "typecheck": "tsc",
     "test": "vitest run",
     "test:db": "vitest run --config vitest.integration.config.ts",
+    "test:embeddings:live": "vitest run --config vitest.live.config.ts",
     "storage:cleanup": "tsx --env-file-if-exists=../../.env src/scripts/storage-cleanup.ts",
-    "chunk:pdf": "tsx src/scripts/chunk-pdf.ts"
+    "chunk:pdf": "tsx src/scripts/chunk-pdf.ts",
+    "embed:compare": "tsx --env-file-if-exists=../../.env src/scripts/embed-compare.ts",
+    "embed:search": "tsx --env-file-if-exists=../../.env src/scripts/embed-search.ts"
   },
   "dependencies": {
     "@pdf-chat/ai-core": "workspace:*",

@@ -5,6 +5,7 @@ import { characters } from "@pdf-chat/ai-core";
 import { createDatabaseClient } from "@pdf-chat/database";
 import { loadEnv, type Env } from "./config/env";
 import { createLogger } from "./config/logger";
+import { reportEmbeddingSetup } from "./integrations/embeddings/startup";
 import { PdfjsExtractor } from "./extraction/pdfjs-extractor";
 import { PgBossJobQueue } from "./jobs/pg-boss-queue";
 import { startQueueWithRetry } from "./jobs/start-queue";
@@ -34,6 +35,7 @@ const storage = await createFileStorage(env).catch((error: unknown) => {
   );
   process.exit(1);
 });
+reportEmbeddingSetup(env, logger);
 const queue = new PgBossJobQueue({ connectionString: env.DATABASE_URL, logger, role: "worker" });
 
 // Signals are handled from the start: a shutdown while waiting for the

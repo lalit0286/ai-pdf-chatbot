@@ -13,12 +13,12 @@ import {
   chunkPages,
   cleanText,
   DEFAULT_CHUNKING,
-  estimatedTokens,
   characters,
   inspectTextLayer,
   InvalidChunkingSettingsError,
   validateChunkingSettings,
   type Chunk,
+  tokenEstimate,
   type LengthMeasure,
 } from "@pdf-chat/ai-core";
 import { PdfExtractionError } from "../extraction/pdf-extractor";
@@ -29,14 +29,15 @@ const USAGE = `Usage: pnpm chunk:pdf <file.pdf> [options]
 Options:
   --size N         largest chunk (default ${DEFAULT_CHUNKING.size})
   --overlap N      how much of each chunk the next one repeats (default ${DEFAULT_CHUNKING.overlap})
-  --length UNIT    "characters" (default) or "tokens" (an estimate: characters / 4)
+  --length UNIT    "characters" (default) or "tokens" (a deliberately high estimate of an
+                   embedding model's tokens; see "Token counting" in the README)
   --page N         only show chunks from page N
   --limit N        show at most N chunks (statistics still cover all of them)
   --raw            also print each page's text before and after cleaning
   --stats-only     print the statistics only
   --help           show this help`;
 
-const LENGTHS: Record<string, LengthMeasure> = { characters, tokens: estimatedTokens };
+const LENGTHS: Record<string, LengthMeasure> = { characters, tokens: tokenEstimate };
 
 function fail(message: string): never {
   process.stderr.write(`${message}\n\n${USAGE}\n`);
