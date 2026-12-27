@@ -4,13 +4,14 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./testing": "./src/testing.ts"
   },
   "scripts": {
     "postinstall": "prisma generate",
     "generate": "prisma generate",
-    "migrate": "prisma migrate dev",
-    "deploy": "prisma migrate deploy",
+    "migrate:dev": "node scripts/migrate-dev.mjs",
+    "migrate:deploy": "prisma migrate deploy",
     "studio": "prisma studio",
     "lint": "eslint .",
     "typecheck": "tsc",

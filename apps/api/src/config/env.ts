@@ -22,6 +22,13 @@ const envSchema = z.object({
   RATE_LIMIT_MAX: z.coerce.number().int().positive().default(300),
   TRUST_PROXY_HOPS: z.coerce.number().int().nonnegative().default(0),
   SHUTDOWN_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
+  // Required, no default: a silent fallback could point the API at the wrong database.
+  DATABASE_URL: z.url({
+    protocol: /^postgres(ql)?$/,
+    error: "must be a postgresql:// connection URL",
+  }),
+  /** How long GET /api/health/ready waits for the database before answering 503. */
+  DATABASE_READY_TIMEOUT_MS: z.coerce.number().int().positive().default(2_000),
 });
 
 export type Env = z.infer<typeof envSchema>;

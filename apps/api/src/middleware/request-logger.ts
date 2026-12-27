@@ -15,8 +15,9 @@ export function requestLogger(logger: Logger) {
       if (error || res.statusCode >= 500) return "error";
       return res.statusCode >= 400 ? "warn" : "info";
     },
-    // Health checks poll constantly and would drown out real traffic.
-    autoLogging: { ignore: (req) => req.url === "/api/health" },
+    // Health checks poll constantly and would drown out real traffic. Failed
+    // readiness checks are still logged, by the route and the error handler.
+    autoLogging: { ignore: (req) => req.url === "/api/health" || req.url === "/api/health/ready" },
     serializers: {
       req: (req: { id: unknown; method: string; url: string }) => ({
         id: req.id,

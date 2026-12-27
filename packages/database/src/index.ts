@@ -1,7 +1,25 @@
 /**
- * @pdf-chat/database: Prisma schema, migrations and client.
+ * @pdf-chat/database: Prisma schema, migrations, client and ownership-scoped
+ * data access. Only apps/api may depend on this package.
  *
- * Only apps/api may depend on this package. Intentionally empty in Phase 1;
- * Phase 2 adds prisma/schema.prisma, the first migration and the client.
+ * Nothing here reads process.env: the connection URL is always an argument.
  */
-export {};
+export { createDatabaseClient, isDatabaseReachable } from "./client";
+export type { DatabaseClient, DatabaseClientOptions } from "./client";
+export { isPrismaError, PRISMA_ERROR } from "./errors";
+export { MAX_PAGE_SIZE } from "./pagination";
+export type { Page, PageCursor, PageOptions } from "./pagination";
+
+export { DocumentStatus, MessageRole, Prisma } from "./generated/prisma/client";
+export type {
+  Conversation,
+  ConversationDocument,
+  Document,
+  DocumentChunk,
+  Message,
+  RefreshToken,
+  User,
+} from "./generated/prisma/client";
+
+export * from "./repositories/conversations";
+export * from "./repositories/documents";

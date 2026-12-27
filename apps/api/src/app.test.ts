@@ -1,3 +1,4 @@
+import { createDatabaseClient } from "@pdf-chat/database";
 import { apiErrorResponseSchema, healthResponseSchema } from "@pdf-chat/shared";
 import express from "express";
 import { pino } from "pino";
@@ -11,8 +12,13 @@ import { requestLogger } from "./middleware/request-logger";
 
 const logger = pino({ level: "silent" });
 
+// Port 1 refuses connections. The client connects lazily, so tests that never
+// query the database never notice.
+const DATABASE_URL = "postgresql://unused:unused@127.0.0.1:1/unused";
+
 function buildApp(overrides: Record<string, string> = {}) {
-  return createApp({ env: loadEnv({ NODE_ENV: "test", ...overrides }), logger });
+  const env = loadEnv({ NODE_ENV: "test", DATABASE_URL, ...overrides });
+  return createApp({ env, logger, db: createDatabaseClient(env.DATABASE_URL) });
 }
 
 describe("GET /api/health", () => {

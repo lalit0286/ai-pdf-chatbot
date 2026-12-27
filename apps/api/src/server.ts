@@ -1,4 +1,5 @@
 import { createServer } from "node:http";
+import { createDatabaseClient, isDatabaseReachable } from "@pdf-chat/database";
 import { createApp } from "./app";
 import { loadEnv, type Env } from "./config/env";
 import { createLogger } from "./config/logger";
@@ -16,7 +17,10 @@ function loadEnvOrExit(): Env {
 
 const env = loadEnvOrExit();
 const logger = createLogger(env);
-const server = createServer(createApp({ env, logger }));
+// Connects lazily: the API starts even if the database is down, and
+// /api/health/ready reports 503 until it is reachable.
+const db = createDatabaseClient(env.DATABASE_URL);
+const server = createServer(createApp({ env, logger, db }));
 
 server.on("error", (error) => {
   // For example EADDRINUSE. Setting exitCode lets the log line flush first.
@@ -26,6 +30,12 @@ server.on("error", (error) => {
 
 server.listen(env.PORT, () => {
   logger.info({ port: env.PORT, env: env.NODE_ENV }, "api listening");
+  // An early, visible warning beats discovering it on the first request.
+  void isDatabaseReachable(db, env.DATABASE_READY_TIMEOUT_MS, (error) => {
+    logger.warn({ err: error }, "database unreachable at startup");
+  }).then((reachable) => {
+    if (reachable) logger.info("database reachable");
+  });
 });
 
 let shuttingDown = false;
@@ -35,12 +45,21 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
   shuttingDown = true;
   logger.info({ signal }, "shutting down");
   try {
+    // Open requests finish first, so none loses its database connection mid-query.
     const { drained } = await closeServer(server, env.SHUTDOWN_TIMEOUT_MS);
-    // Database pool and job workers will be closed here in later phases.
-    logger.info({ drained }, "shutdown complete");
+    // Job workers will be closed here in later phases.
+    logger.info({ drained }, "http server closed");
   } catch (error) {
-    logger.error({ err: error }, "shutdown failed");
+    logger.error({ err: error }, "http server failed to close");
     process.exitCode = 1;
+  } finally {
+    // Close the pool even if the server did not close cleanly, or the open
+    // connections keep the process alive.
+    await db.$disconnect().catch((error: unknown) => {
+      logger.error({ err: error }, "database disconnect failed");
+      process.exitCode = 1;
+    });
+    logger.info("shutdown complete");
   }
 }
 

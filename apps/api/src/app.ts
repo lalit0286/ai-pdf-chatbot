@@ -1,3 +1,4 @@
+import type { DatabaseClient } from "@pdf-chat/database";
 import cors from "cors";
 import express, { type Express } from "express";
 import helmet from "helmet";
@@ -11,13 +12,14 @@ import { healthRouter } from "./modules/health/health.routes";
 export interface AppDependencies {
   env: Env;
   logger: Logger;
+  db: DatabaseClient;
 }
 
 /**
  * Builds the Express app without opening a port, so tests can drive it directly.
  * Dependencies are passed in rather than imported, so tests can replace them.
  */
-export function createApp({ env, logger }: AppDependencies): Express {
+export function createApp({ env, logger, db }: AppDependencies): Express {
   const app = express();
   app.set("trust proxy", env.TRUST_PROXY_HOPS);
 
@@ -33,7 +35,7 @@ export function createApp({ env, logger }: AppDependencies): Express {
   );
 
   // Before the rate limiter, so monitoring can never be throttled.
-  app.use("/api/health", healthRouter());
+  app.use("/api/health", healthRouter({ db, readyTimeoutMs: env.DATABASE_READY_TIMEOUT_MS }));
 
   app.use(generalRateLimit(env));
   app.use(express.json({ limit: "100kb" }));

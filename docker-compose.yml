@@ -1,0 +1,37 @@
+# Local development database only. The API and web app run on the host with
+# `pnpm dev`. Start with `pnpm db:up`, stop with `pnpm db:down`.
+#
+# Values come from the root .env when set there (Compose reads it for
+# interpolation), otherwise from the defaults below, which match .env.example.
+name: pdf-chat
+
+services:
+  postgres:
+    # Pinned major version: minor updates arrive on `docker compose pull`, a
+    # major upgrade (which needs pg_upgrade or a dump/restore) never does.
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pdf_chat}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pdf_chat}
+      POSTGRES_DB: ${POSTGRES_DB:-pdf_chat}
+    ports:
+      # Loopback only: the database is never reachable from the network.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # From PostgreSQL 18 the image keeps its data under /var/lib/postgresql
+      # (PGDATA is /var/lib/postgresql/18/docker), so the volume mounts there,
+      # not at /var/lib/postgresql/data as it did for 17 and earlier.
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      # -h 127.0.0.1 forces TCP. During first-time initialization the image runs
+      # a temporary server on the Unix socket only, so a socket check would
+      # report healthy before the real server is up.
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+volumes:
+  postgres-data:
