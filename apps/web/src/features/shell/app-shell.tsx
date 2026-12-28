@@ -1,6 +1,6 @@
 "use client";
 
-import { FileText, LayoutDashboard, LogOut, Menu } from "lucide-react";
+import { FileText, LayoutDashboard, LogOut, Menu, Search } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState, type ReactNode } from "react";
@@ -21,6 +21,7 @@ import { cn } from "@/lib/utils";
 const NAV = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
   { href: "/documents", label: "Documents", icon: FileText },
+  { href: "/search", label: "Search", icon: Search },
 ] as const;
 
 function NavLinks({ onNavigate }: { onNavigate?: () => void }) {

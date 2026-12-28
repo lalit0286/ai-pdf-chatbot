@@ -1,12 +1,14 @@
 import { createServer } from "node:http";
 import { createDatabaseClient, isDatabaseReachable } from "@pdf-chat/database";
 import { createApp } from "./app";
-import { loadEnv, type Env } from "./config/env";
+import { embeddingConfigFromEnv, loadEnv, type Env } from "./config/env";
 import { createLogger } from "./config/logger";
 import { setUpEmbeddingProvider } from "./integrations/embeddings/startup";
+import { openVectorStore } from "./integrations/vector-store/startup";
 import { PgBossJobQueue } from "./jobs/pg-boss-queue";
 import { startQueueInBackground } from "./jobs/start-queue";
 import { startTokenCleanup } from "./modules/auth/token-cleanup";
+import { reportRetrievalSettings } from "./modules/search/search-config";
 import { createFileStorage } from "./storage/create-file-storage";
 import { closeServer } from "./utils/close-server";
 
@@ -33,12 +35,32 @@ const storage = await createFileStorage(env).catch((error: unknown) => {
 });
 // The API only enqueues jobs (inside the upload transaction); the worker
 // process, `src/worker.ts`, runs them.
-// Only its embedding space is used here: READY documents embedded in another
-// one are shown as needing reindexing. The worker does the embedding.
-const embeddingSpace = setUpEmbeddingProvider(env, logger)?.spaceId;
+// The worker embeds documents; the API embeds only questions (POST
+// /api/search). READY documents embedded in another space are shown as
+// needing reindexing, and not searched.
+const provider = setUpEmbeddingProvider(env, logger);
+const embeddingSpace = provider?.spaceId;
+// The same store the worker writes: SQLite's WAL journal lets this process
+// read while the worker writes. A store that cannot open is a configuration
+// error, like storage.
+const store = await openVectorStore(env, logger).catch((error: unknown) => {
+  logger.fatal({ err: error }, "vector store unavailable");
+  process.exit(1);
+});
+reportRetrievalSettings(env, embeddingConfigFromEnv(env), logger);
 const queue = new PgBossJobQueue({ connectionString: env.DATABASE_URL, logger, role: "api" });
 const stopQueueStart = startQueueInBackground(queue, logger);
-const server = createServer(createApp({ env, logger, db, storage, queue, embeddingSpace }));
+const server = createServer(
+  createApp({
+    env,
+    logger,
+    db,
+    storage,
+    queue,
+    embeddingSpace,
+    retrieval: { provider, store },
+  }),
+);
 const stopTokenCleanup = startTokenCleanup({ db, logger });
 
 server.on("error", (error) => {
@@ -74,6 +96,10 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
     logger.error({ err: error }, "http server failed to close");
     process.exitCode = 1;
   } finally {
+    await store.close().catch((error: unknown) => {
+      logger.error({ err: error }, "vector store failed to close");
+      process.exitCode = 1;
+    });
     // Close the pool even if the server did not close cleanly, or the open
     // connections keep the process alive.
     await db.$disconnect().catch((error: unknown) => {

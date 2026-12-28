@@ -2,7 +2,7 @@
 
 Upload PDFs, ask questions, and get streamed answers that cite the passages they came from.
 
-**Status: Phase 7 of 12.** Accounts work, and signed-in users can upload PDFs, see them listed, preview, download and delete them, within a per-user storage quota. A background worker extracts each PDF's text, splits it into chunks, [embeds](#embeddings) every chunk and stores the vectors in a [vector store](#vector-store), then marks the document **Ready**. A command-line tool searches the stored vectors by meaning. There is no search or chat in the web app yet: retrieval arrives in Phase 8, answers in Phase 9.
+**Status: Phase 8 of 12.** Accounts work, and signed-in users can upload PDFs, see them listed, preview, download and delete them, within a per-user storage quota. A background worker extracts each PDF's text, splits it into chunks, [embeds](#embeddings) every chunk and stores the vectors in a [vector store](#vector-store), then marks the document **Ready**. The **Search** page [retrieves](#retrieval) the passages of your documents closest to a question, with their file, page and score. Nothing writes an answer yet: answers arrive in Phase 9, the chat screen in Phase 10.
 
 ## Requirements
 
@@ -28,30 +28,31 @@ Open http://localhost:3000. It should say **API connected** and offer **Create a
 
 ## Commands
 
-| Command                       | What it does                                                                                    |
-| ----------------------------- | ----------------------------------------------------------------------------------------------- |
-| `pnpm dev`                    | Runs the web app, the API and the worker, with reload                                           |
-| `pnpm dev:api`/`pnpm dev:web` | Runs one app (`dev:api` runs the API and its worker)                                            |
-| `pnpm dev:worker`             | Runs only the background worker                                                                 |
-| `pnpm check`                  | Formatting, lint, types and unit tests                                                          |
-| `pnpm test`                   | Unit tests only (no database needed)                                                            |
-| `pnpm test:db`                | Integration tests against PostgreSQL                                                            |
-| `pnpm test:e2e`               | Browser tests (see below)                                                                       |
-| `pnpm build` / `pnpm start`   | Builds and runs the production bundles                                                          |
-| `pnpm format`                 | Formats the code                                                                                |
-| `pnpm db:up` / `pnpm db:down` | Starts / stops the Docker database                                                              |
-| `pnpm db:migrate`             | Creates and applies a migration (dev)                                                           |
-| `pnpm db:deploy`              | Applies pending migrations, no prompts                                                          |
-| `pnpm db:generate`            | Regenerates the Prisma client                                                                   |
-| `pnpm db:studio`              | Opens Prisma Studio to browse the data                                                          |
-| `pnpm storage:cleanup`        | Reports stored files without documents and documents without files ([details](#cleanup))        |
-| `pnpm chunk:pdf <file.pdf>`   | Prints a PDF's chunks and statistics, no database needed ([details](#the-learning-tool))        |
-| `pnpm embed:compare`          | Embeds sentences, prints their similarities ([details](#the-learning-tools))                    |
-| `pnpm embed:search <pdf> "q"` | Searches one PDF by meaning, in memory ([details](#the-learning-tools))                         |
-| `pnpm test:embeddings:live`   | Provider contract against the real provider; only with `EMBEDDING_LIVE_TEST=1`                  |
-| `pnpm vectors:search`         | Searches a user's stored vectors by meaning ([details](#the-search-tool))                       |
-| `pnpm vectors:reindex`        | Re-embeds missing or outdated vectors; dry run by default ([details](#reindex-and-check))       |
-| `pnpm vectors:check`          | Reports missing, stale and orphaned vectors; dry run by default ([details](#reindex-and-check)) |
+| Command                       | What it does                                                                                          |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `pnpm dev`                    | Runs the web app, the API and the worker, with reload                                                 |
+| `pnpm dev:api`/`pnpm dev:web` | Runs one app (`dev:api` runs the API and its worker)                                                  |
+| `pnpm dev:worker`             | Runs only the background worker                                                                       |
+| `pnpm check`                  | Formatting, lint, types and unit tests                                                                |
+| `pnpm test`                   | Unit tests only (no database needed)                                                                  |
+| `pnpm test:db`                | Integration tests against PostgreSQL                                                                  |
+| `pnpm test:e2e`               | Browser tests (see below)                                                                             |
+| `pnpm build` / `pnpm start`   | Builds and runs the production bundles                                                                |
+| `pnpm format`                 | Formats the code                                                                                      |
+| `pnpm db:up` / `pnpm db:down` | Starts / stops the Docker database                                                                    |
+| `pnpm db:migrate`             | Creates and applies a migration (dev)                                                                 |
+| `pnpm db:deploy`              | Applies pending migrations, no prompts                                                                |
+| `pnpm db:generate`            | Regenerates the Prisma client                                                                         |
+| `pnpm db:studio`              | Opens Prisma Studio to browse the data                                                                |
+| `pnpm storage:cleanup`        | Reports stored files without documents and documents without files ([details](#cleanup))              |
+| `pnpm chunk:pdf <file.pdf>`   | Prints a PDF's chunks and statistics, no database needed ([details](#the-learning-tool))              |
+| `pnpm embed:compare`          | Embeds sentences, prints their similarities ([details](#the-learning-tools))                          |
+| `pnpm embed:search <pdf> "q"` | Searches one PDF by meaning, in memory ([details](#the-learning-tools))                               |
+| `pnpm test:embeddings:live`   | Provider contract against the real provider; only with `EMBEDDING_LIVE_TEST=1`                        |
+| `pnpm vectors:search`         | The Search page's retrieval, from the command line ([details](#the-search-tool))                      |
+| `pnpm retrieval:calibrate`    | Measures the embedding model's scores and suggests a minimum ([details](#choosing-the-minimum-score)) |
+| `pnpm vectors:reindex`        | Re-embeds missing or outdated vectors; dry run by default ([details](#reindex-and-check))             |
+| `pnpm vectors:check`          | Reports missing, stale and orphaned vectors; dry run by default ([details](#reindex-and-check))       |
 
 ## Architecture
 
@@ -62,7 +63,7 @@ Dependencies point one way: apps depend on packages, never the reverse.
 | `apps/web`          | Next.js UI. Talks to the API over HTTP only                                                                              |
 | `apps/api`          | Express API and the background worker: HTTP, auth, jobs, adapters (embedding providers in `src/integrations/embeddings`) |
 | `packages/shared`   | Zod schemas and types that form the contract between web and API                                                         |
-| `packages/ai-core`  | RAG steps with no I/O: cleaning, chunking, the embedding interface and vector maths                                      |
+| `packages/ai-core`  | RAG steps with no I/O: cleaning, chunking, the embedding interface, vector maths and retrieval                           |
 | `packages/database` | Prisma schema, migrations, client and ownership-scoped queries                                                           |
 
 Workspace packages export TypeScript source, so there is no package build step. `tsup` bundles them into the API and Next.js compiles them into the web app.
@@ -71,7 +72,7 @@ Workspace packages export TypeScript source, so there is no package build step. 
 
 ```
 request ID + logging → security headers → CORS → /api/health, /api/health/ready
-  → rate limit → JSON body → /api/auth, /api/documents → 404 → error handler
+  → rate limit → JSON body → /api/auth, /api/documents, /api/search → 404 → error handler
 ```
 
 - `GET /api/health` is the **liveness** check. It makes no database call, so a database outage never gets the API restarted.
@@ -859,7 +860,7 @@ Every call takes an optional `signal` for cancellation. Errors are `VectorStoreE
 `VECTOR_STORE=sqlite`, the default, keeps vectors in one file, by default `apps/api/storage/vectors/vectors.sqlite` (git ignores it). It uses Node's built-in [`node:sqlite`](https://nodejs.org/api/sqlite.html), so there is nothing to install or compile, on macOS, Linux and Windows alike. The supported Node versions (22.18+, 24.11+) have it without a flag. Node 24.12 prints `ExperimentalWarning: SQLite is an experimental feature` once per process. The API is stable enough for a development store and is marked "release candidate" from Node 24.15 and 25.7.
 
 - **Search is exact and readable:** `SELECT` the user's vectors in the space, decode each 32-bit float blob, score it with the Phase 6 `dotProduct` (vectors are normalized), and keep the best K. See [`sqlite-vector-store.ts`](apps/api/src/integrations/vector-store/sqlite-vector-store.ts).
-- **Two processes at once:** the worker writes while the API (in Phase 8) and the commands read. The file uses SQLite's WAL journal, so readers don't block the writer. Writes take a lock with a 5-second busy timeout, and opening retries if another process is setting the file up. A test runs two processes writing and searching the same new file at the same moment.
+- **Two processes at once:** the worker writes while the API (searches) and the commands read. The file uses SQLite's WAL journal, so readers don't block the writer. Writes take a lock with a 5-second busy timeout, and opening retries if another process is setting the file up. A test runs two processes writing and searching the same new file at the same moment.
 - **Local disk only:** WAL needs every process on the same machine; it [does not work over a network filesystem](https://sqlite.org/wal.html). Don't put the file on a network drive or a synced folder.
 
 **Measured on this Mac (Apple Silicon, Node 24.12), 768 dimensions, one user's vectors, exact search:**
@@ -925,7 +926,7 @@ The reindex dry run counts only the chunks without a vector in the configured sp
 pnpm vectors:search --user ann@example.com "How long is the warranty?" [--document <id> …] [--top 5] [--min-score 0.3]
 ```
 
-It embeds the question with the configured provider and searches the **real stored vectors**, only that user's and only documents Ready in the configured space (others are listed as needing reindexing). It fetches the text from PostgreSQL, scoped to the user again, and prints score, file, page, chunk and a short preview, plus the embedding and search times. The question is sent to the provider; the tool says so before sending.
+It runs the same [retrieval](#retrieval) as the Search page, through the same search service: the user's Ready documents in the configured space, the minimum score, neighbouring chunks joined, the token budget. It prints each passage's score, file, page and chunks, a preview, the documents it could not search and why, and the timings. `--top` and `--min-score` override `RETRIEVAL_TOP_K` and the minimum score for one run, so you can see what a different setting would return. The question is sent to the provider; the tool says so before sending.
 
 ### Settings
 
@@ -947,10 +948,123 @@ All of these use the fake embedding provider: offline, no key.
 ### Known gaps
 
 - **Ollama's over-long-input error** with `truncate: false` is documented ("returns an error") but its status code and wording are not. Ollama 0.40.26 answers `400 {"error":"the input length exceeds the context length"}` (checked on 2026-12-28; with truncation left on, the same input came back 200 OK cut to 511 tokens). The adapter recognizes the error by its message at any status, in case a later version changes it, and the client's own length check usually stops such a chunk before sending.
-- **Not tried with a real embedding provider** during Phase 7: no key or local model was available. The pipeline, commands and search tool ran only with the fake provider in tests. Scores from the fake provider mean nothing (it hashes words).
+- Phase 7 itself was tested only with the fake provider (scores from it mean nothing: it hashes words). The pipeline and search have since run against Ollama with `qwen3-embedding:0.6b` (see [Retrieval](#retrieval)).
 - The local store is exact and single-machine (above). There is no ANN index.
-- The web app has no search yet (Phase 8). Reindexing is an operator command, not a button.
+- Reindexing is an operator command, not a button.
 - A reindex with `--force` deletes vectors before queueing. If the queue fails in between, the document stays Ready with missing vectors until the next reindex. `vectors:check` reports it.
+
+## Retrieval
+
+Phase 8 turns a question into the passages of the user's documents that best match it. Nothing writes an answer yet (Phase 9): the **Search** page and `pnpm vectors:search` show the passages themselves, with file, page and score.
+
+### The steps
+
+[`retrieve()`](packages/ai-core/src/retrieval/retrieve.ts) in `packages/ai-core` does the work, with no I/O of its own. The API's [search service](apps/api/src/modules/search/search.service.ts) gives it the provider, the vector store and a chunk source, and the command-line tool uses the same service.
+
+1. **Pick the documents.** The service takes the user's documents (or the ones asked for) and keeps those that are Ready **and** embedded in the configured space. The others are listed in the response as `processing`, `failed` or `needs_reindex`, never searched. When none are left, the provider is not called.
+2. **Embed the question,** with the model's query instruction (qwen3: `Instruct: … Query:`). Documents were embedded without it, as the model card says.
+3. **Search** the user's vectors in that space: the best `RETRIEVAL_TOP_K` chunks (default 5).
+4. **Drop weak matches,** below the [minimum score](#choosing-the-minimum-score).
+5. **Load their text** from PostgreSQL, scoped to the user again. A match whose chunk is gone (deleted meanwhile) is left out.
+6. **Join neighbours.** Chunks of the same page whose text overlaps or touches become one passage. The join is exact: chunk text is `pageText.slice(start, end)`, so the next chunk adds only what comes after the current end, and the 150-character overlap is not shown twice. Chunks with a gap between them stay separate, because the gap's text isn't stored and guessing it could invent content. A passage's score is its best chunk's.
+7. **Fit the budget.** Whole passages, best first, up to `RETRIEVAL_MAX_CONTEXT_TOKENS` (default 3,000 estimated tokens). One that doesn't fit is skipped and a smaller one may still go in. Passages are never cut. This matters in Phase 9, when the passages go into the model's prompt.
+
+### `POST /api/search`
+
+Signed in (Bearer token). POST rather than GET, so the question never appears in a URL, browser history or access log; the server log records counts, scores and timings, never the question.
+
+```json
+{ "question": "can I keep a dog?", "documentIds": ["…"], "topK": 5 }
+```
+
+`documentIds` (1 to 100) and `topK` (1 to 20) are optional. The answer:
+
+```json
+{
+  "status": "ok",
+  "passages": [
+    {
+      "documentId": "…",
+      "filename": "flat-lease.pdf",
+      "pageNumber": 4,
+      "chunkIds": ["…"],
+      "firstChunkIndex": 3,
+      "lastChunkIndex": 3,
+      "text": "Pets and alterations. The tenant may keep one cat or one small dog …",
+      "score": 0.475
+    }
+  ],
+  "searchedDocuments": 2,
+  "notSearched": [],
+  "minScore": 0.33,
+  "bestScore": 0.475,
+  "timings": { "embeddingMs": 41, "searchMs": 1, "totalMs": 44 }
+}
+```
+
+`status` is `ok`, `no_relevant_matches` (documents were searched but nothing reached the minimum; `bestScore` says how close the best came) or `no_documents` (nothing could be searched). A document ID that is missing or someone else's answers 404 for the whole request, the same way for both. If the browser goes away mid-search, the search stops and its HTTP request to Ollama is aborted.
+
+| Problem                         | Status | What the user sees                                                |
+| ------------------------------- | ------ | ----------------------------------------------------------------- |
+| Ollama not running              | 503    | Start the Ollama app (or `ollama serve`), then try again          |
+| Model not downloaded            | 503    | The exact `ollama pull qwen3-embedding:0.6b` command              |
+| Provider busy or rate-limited   | 503    | Try again in a moment                                             |
+| Question too long for the model | 400    | Shorten it                                                        |
+| Key, quota or other config      | 503    | A configuration problem: the details go to the server log only    |
+| Vector store busy (locked)      | 503    | Try again in a moment                                             |
+| `EMBEDDING_PROVIDER=none`       | 503    | Search is off                                                     |
+| Too many searches               | 429    | `SEARCH_RATE_LIMIT_MAX` per user per window (default 30 a minute) |
+
+The API now opens the embedding provider and the vector store itself (the worker still does all document embedding). Both processes use the same SQLite file; WAL lets the API read while the worker writes.
+
+### Choosing the minimum score
+
+Top K always returns K chunks, however unrelated: ask about the World Cup and you would get your lease. A minimum score drops them, but the right value depends on the model, so it was **measured**, with `pnpm retrieval:calibrate`. That command chunks four short documents (coffee, a lease, a bike manual, a travel policy) with the app's chunker, embeds them and 62 questions with the configured model, and prints every score. Measured on 2026-12-28 with `qwen3-embedding:0.6b` (Ollama 0.40.26, Q8_0, 1024 dimensions):
+
+| Questions                                                                  | Count | Scores          |
+| -------------------------------------------------------------------------- | ----- | --------------- |
+| Answerable: the right page's score                                         | 34    | 0.365 to 0.765  |
+| Unrelated to every document ("capital of Australia")                       | 16    | 0.139 to 0.311  |
+| Same subject, not answered ("how to change a car tyre" vs the bike manual) | 10    | 0.278 to 0.702  |
+| About the whole document ("summarise the main points")                     | 2     | 0.227 and 0.241 |
+
+The right page ranked first for 33 of the 34 answerable questions; the miss ("is wine with dinner covered?", where the page says "alcohol is not reimbursed") still scored 0.365, behind another page at 0.382. **The minimum is 0.33**: halfway between 0.311 and 0.365, rounded down, because an extra weak passage costs less than a missed right one. It is in the model catalog ([`catalog.ts`](apps/api/src/integrations/embeddings/catalog.ts)) and applies only to this model at its full 1024 dimensions. Shortened vectors (`EMBEDDING_DIMENSIONS`) and every other model have no minimum until measured: the API then logs a warning at startup and returns the top K as they are. `RETRIEVAL_MIN_SCORE` overrides it either way.
+
+What it cannot do, seen in the table:
+
+- **Near misses get through.** An embedding measures topic, not whether a passage answers the question: "how to change a car tyre" scores 0.70 against the bike manual's flat-tyre page. Saying "the documents don't answer that" is the language model's job in Phase 9.
+- **Whole-document questions find nothing.** "What is this document about?" is not close to any one passage. The Search page says so. Summaries need a different approach than retrieval.
+- **The margin is narrow** (0.311 against 0.365) and the set is small and written by hand. If right passages go missing on your documents, lower `RETRIEVAL_MIN_SCORE`. If unrelated ones show up, raise it. Run `pnpm vectors:search --min-score X` to try a value first.
+
+Measured through the API on the same machine: with the model loaded, one search took 26 to 44 ms in total, of which embedding the question 25 to 41 ms and the SQLite search 0 to 1 ms. The first search after Ollama unloads the model (after 5 idle minutes, by default) waits for it to load again; the Search page says it can take a few seconds.
+
+### The Search page
+
+`/search` in the web app: a question box, the passages best first with file, page and score, and a link that opens the PDF at that page (`/documents/<id>?page=N`, passed to the browser's PDF viewer as `#page=N`). A Ready document's page has **Search this document**, which limits the search to it (`/search?document=<id>`). It says plainly when nothing matched, when nothing can be searched yet, and why particular documents were skipped. Scores show three decimals: compare them within one search, not across searches.
+
+### Retrieval settings
+
+| Variable                       | Default | Meaning                                                                   |
+| ------------------------------ | ------- | ------------------------------------------------------------------------- |
+| `RETRIEVAL_TOP_K`              | `5`     | Chunks fetched per question, before neighbours are joined (1 to 20)       |
+| `RETRIEVAL_MIN_SCORE`          | (none)  | Drop matches below this. Unset: the model's measured value, if it has one |
+| `RETRIEVAL_MAX_CONTEXT_TOKENS` | `3000`  | Most estimated tokens of passage text per question                        |
+| `SEARCH_RATE_LIMIT_MAX`        | `30`    | Searches per user per window                                              |
+| `SEARCH_RATE_LIMIT_WINDOW_MS`  | `60000` | The window                                                                |
+
+### Tests
+
+- `packages/ai-core`: joining (overlapping, touching, contained, gaps, never across pages or documents), ordering, the budget (whole passages only, skipping one that doesn't fit), and `retrieve()` with stubs: the minimum score, the best score still reported, missing chunks, a match whose document disagrees with the database, no documents means no embedding call.
+- `pnpm test:db`: `POST /api/search` against PostgreSQL with the fake provider: the exact joined page text, another user's identical document never returned, the document filter, 404 for another user's document, no relevant matches, no minimum, topK, documents not searched and why, validation, sign-in, no caching, the question never logged, the per-user rate limit, and every failure above.
+- Browser: upload, search from the navigation, the right page first, an unrelated question finds nothing, a result opens its page, **Search this document**, and no question in any URL.
+- By hand against Ollama on 2026-12-28: the searches above, and a one-page PDF whose two overlapping chunks (characters 0 to 913 and 808 to 1,179) came back as one passage equal to the whole page.
+
+### Known gaps
+
+- "Ollama not running" during a search was tested with a stand-in, not by stopping the real Ollama.
+- One minimum score for all questions and documents. Re-ranking (a second model that scores each passage against the question) would separate near misses better, at the cost of another local model.
+- No keyword search: exact codes or rare names can rank lower than they should. Hybrid search (keywords plus vectors) would help.
+- The token budget uses the local estimate, not the generation model's tokenizer, which Phase 9 brings.
 
 ## Adding shadcn/ui components
 
@@ -974,7 +1088,7 @@ pnpm dlx shadcn@latest add dialog
 5. **PDF extraction and chunking (done)**
 6. **Embedding providers (done)**
 7. **Vector-store interface and local store (done)**
-8. RAG retrieval
+8. **RAG retrieval (done)**
 9. LLM integration and streaming
 10. Chat interface and citations
 11. Testing, security and optimization

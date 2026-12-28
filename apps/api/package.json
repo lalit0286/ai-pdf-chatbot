@@ -22,7 +22,8 @@
     "embed:search": "tsx --env-file-if-exists=../../.env src/scripts/embed-search.ts",
     "vectors:search": "tsx --env-file-if-exists=../../.env src/scripts/vectors-search.ts",
     "vectors:reindex": "tsx --env-file-if-exists=../../.env src/scripts/vectors-reindex.ts",
-    "vectors:check": "tsx --env-file-if-exists=../../.env src/scripts/vectors-check.ts"
+    "vectors:check": "tsx --env-file-if-exists=../../.env src/scripts/vectors-check.ts",
+    "retrieval:calibrate": "tsx --env-file-if-exists=../../.env src/scripts/retrieval-calibrate.ts"
   },
   "dependencies": {
     "@pdf-chat/ai-core": "workspace:*",

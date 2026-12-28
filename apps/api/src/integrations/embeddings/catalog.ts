@@ -87,6 +87,13 @@ export interface ModelSpec {
   maxBatchSize: number;
   maxBatchTokens: number;
   inputFormat: InputFormat;
+  /**
+   * Retrieval's minimum score (cosine similarity) for this model, measured
+   * with `pnpm retrieval:calibrate` at nativeDimensions and this inputFormat;
+   * see the README's "Choosing the minimum score". Only for models measured
+   * here: a value from one model means nothing for another.
+   */
+  minRelevantScore?: number;
   /** Where the numbers above come from. */
   docs: string;
 }
@@ -217,6 +224,9 @@ export const OLLAMA_MODELS: Record<string, ModelSpec> = {
     maxBatchSize: 32,
     maxBatchTokens: 32_768,
     inputFormat: INPUT_FORMATS.qwen3Instruct,
+    // Measured 2026-12-28 (Ollama 0.40.26, Q8_0): right chunks scored 0.365
+    // and up, questions unrelated to the documents 0.311 at most.
+    minRelevantScore: 0.33,
     docs: "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B",
   },
   ...aliases(["embeddinggemma", "embeddinggemma:latest", "embeddinggemma:300m"], {

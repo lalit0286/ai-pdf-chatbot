@@ -1,9 +1,10 @@
+import type { EmbeddingProvider, VectorStore } from "@pdf-chat/ai-core";
 import type { DatabaseClient } from "@pdf-chat/database";
 import cors from "cors";
 import express, { type Express } from "express";
 import helmet from "helmet";
 import type { Logger } from "pino";
-import type { Env } from "./config/env";
+import { embeddingConfigFromEnv, type Env } from "./config/env";
 import type { JobEnqueuer } from "./jobs/job-queue";
 import type { FileStorage } from "./storage/file-storage";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler";
@@ -16,6 +17,9 @@ import { createRefreshCookie } from "./modules/auth/refresh-tokens";
 import { documentsRouter } from "./modules/documents/documents.routes";
 import { createDocumentsService } from "./modules/documents/documents.service";
 import { healthRouter } from "./modules/health/health.routes";
+import { resolveRetrievalSettings } from "./modules/search/search-config";
+import { searchRouter } from "./modules/search/search.routes";
+import { createSearchService } from "./modules/search/search.service";
 
 export interface AppDependencies {
   env: Env;
@@ -26,6 +30,11 @@ export interface AppDependencies {
   queue: JobEnqueuer;
   /** The configured embedding space, if any: see DocumentsServiceDependencies. */
   embeddingSpace?: string | undefined;
+  /**
+   * What POST /api/search needs: the provider embeds questions, the store
+   * is searched. Without it (or without a provider), searches answer 503.
+   */
+  retrieval?: { provider: EmbeddingProvider | undefined; store: VectorStore } | undefined;
 }
 
 /**
@@ -39,6 +48,7 @@ export function createApp({
   storage,
   queue,
   embeddingSpace,
+  retrieval,
 }: AppDependencies): Express {
   const app = express();
   app.set("trust proxy", env.TRUST_PROXY_HOPS);
@@ -76,7 +86,7 @@ export function createApp({
     authRouter({ env, auth, accessTokens, refreshCookie: createRefreshCookie(env) }),
   );
 
-  // Feature routers mount here, each behind requireAuth (conversations and ai later).
+  // Feature routers mount here, each behind requireAuth (conversations and chat later).
   app.use(
     "/api/documents",
     documentsRouter({
@@ -84,6 +94,21 @@ export function createApp({
       documents: createDocumentsService({ db, storage, env, queue, embeddingSpace }),
       storage,
       accessTokens,
+    }),
+  );
+
+  app.use(
+    "/api/search",
+    searchRouter({
+      env,
+      accessTokens,
+      search: createSearchService({
+        db,
+        provider: retrieval?.provider,
+        store: retrieval?.store,
+        settings: resolveRetrievalSettings(env, embeddingConfigFromEnv(env)),
+        logger,
+      }),
     }),
   );
 

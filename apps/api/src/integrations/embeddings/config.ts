@@ -86,6 +86,11 @@ export interface EmbeddingConfig {
   inputFormat: InputFormat;
   /** Whether the catalog knows the model (else: no prefixes, limits from the environment). */
   knownModel: boolean;
+  /**
+   * The catalog's measured minimum score for retrieval, when there is one
+   * and the vectors are full length: shortened vectors score differently.
+   */
+  minRelevantScore: number | undefined;
   client: EmbeddingClientSettings;
 }
 
@@ -295,6 +300,10 @@ export function resolveEmbeddingConfig(env: EmbeddingEnv & { NODE_ENV: string })
       maxBatchTokens,
       inputFormat: spec?.inputFormat ?? INPUT_FORMATS.none,
       knownModel: provider === "fake" || spec !== undefined,
+      minRelevantScore:
+        spec?.minRelevantScore !== undefined && dimensions === spec.nativeDimensions
+          ? spec.minRelevantScore
+          : undefined,
       client: {
         batchSize,
         concurrency: env.EMBEDDING_CONCURRENCY ?? defaults.concurrency,

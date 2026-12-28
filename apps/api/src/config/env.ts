@@ -12,6 +12,7 @@ import {
   type EmbeddingConfig,
 } from "../integrations/embeddings/config";
 import { vectorStoreEnvShape, vectorStoreIssues } from "../integrations/vector-store/config";
+import { retrievalEnvShape } from "../modules/search/search-config";
 
 /**
  * RFC 7518 requires HS256 keys of at least 256 bits: 32 bytes. Length cannot
@@ -132,6 +133,9 @@ const envSchema = z.object({
 
   // Vector store (Phase 7). See integrations/vector-store/config.ts.
   ...vectorStoreEnvShape,
+
+  // Retrieval and search (Phase 8). See modules/search/search-config.ts.
+  ...retrievalEnvShape,
 });
 
 const checkedEnvSchema = envSchema.superRefine((env, ctx) => {

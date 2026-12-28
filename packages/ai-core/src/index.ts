@@ -11,7 +11,7 @@
  *                             spaces, batching and response validation
  *   vector-store/ Phase 7     VectorStore interface, shared validation and scoring
  *   interfaces/  Phases 8-9   LLMProvider
- *   retrieval/   Phase 8      question -> relevant chunks -> context
+ *   retrieval/   Phase 8      question -> relevant chunks -> passages within a budget
  *   prompts/     Phases 8-9   prompt templates
  */
 export { cleanText } from "./text/clean";
@@ -95,3 +95,24 @@ export {
   type CheckedQuery,
   type CheckedRecord,
 } from "./vector-store/validate";
+export {
+  comparePassages,
+  mergePassages,
+  type Passage,
+  type RetrievedChunk,
+} from "./retrieval/passages";
+export {
+  fitToBudget,
+  type ContextBudget,
+  type ContextPassage,
+  type FittedContext,
+} from "./retrieval/context";
+export {
+  retrieve,
+  type ChunkSource,
+  type ChunkText,
+  type RetrievalDependencies,
+  type RetrievalRequest,
+  type RetrievalResult,
+  type RetrievalSettings,
+} from "./retrieval/retrieve";

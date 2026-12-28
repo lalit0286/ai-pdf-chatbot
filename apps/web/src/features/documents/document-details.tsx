@@ -2,7 +2,7 @@
 
 import type { DocumentDto, DocumentStatus } from "@pdf-chat/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, ArrowLeft, Download, LoaderCircle, Trash2 } from "lucide-react";
+import { AlertCircle, ArrowLeft, Download, LoaderCircle, Search, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -46,14 +46,18 @@ function saveFile(blob: Blob, filename: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-/** Shows a PDF blob in a frame, through a blob: URL revoked when it changes or leaves. */
-function PdfFrame({ blob, title }: { blob: Blob; title: string }) {
+/**
+ * Shows a PDF blob in a frame, through a blob: URL revoked when it changes or
+ * leaves. `page` opens it at that page (#page=N, which browsers' PDF viewers
+ * follow), as a search result's link asks.
+ */
+function PdfFrame({ blob, title, page }: { blob: Blob; title: string; page?: number }) {
   const frame = useRef<HTMLIFrameElement>(null);
   useEffect(() => {
     const url = URL.createObjectURL(blob);
-    if (frame.current) frame.current.src = url;
+    if (frame.current) frame.current.src = page ? `${url}#page=${page}` : url;
     return () => URL.revokeObjectURL(url);
-  }, [blob]);
+  }, [blob, page]);
   return <iframe ref={frame} title={title} className="h-full w-full" />;
 }
 
@@ -65,9 +69,11 @@ function PdfFrame({ blob, title }: { blob: Blob; title: string }) {
 function Preview({
   document: doc,
   file,
+  page,
 }: {
   document: DocumentDto;
   file: ReturnType<typeof useFile>;
+  page?: number;
 }) {
   if (file.isError) {
     return (
@@ -85,7 +91,7 @@ function Preview({
   }
   if (!file.data)
     return <Skeleton className="h-full w-full rounded-none" aria-label="Loading preview" />;
-  return <PdfFrame blob={file.data} title={`Preview of ${doc.filename}`} />;
+  return <PdfFrame blob={file.data} title={`Preview of ${doc.filename}`} page={page} />;
 }
 
 function useFile(id: string, enabled: boolean) {
@@ -142,11 +148,18 @@ function ProcessingNotice({ document: doc }: { document: DocumentDto }) {
   }
   if (doc.status === "READY") {
     return (
-      <p className="text-muted-foreground rounded-lg border p-4 text-sm">
-        Every passage has been embedded and stored for search
-        {doc.embeddedAt ? ` (${formatDateTime(doc.embeddedAt)})` : ""}. Chatting with it comes in a
-        later update.
-      </p>
+      <div className="text-muted-foreground flex flex-col gap-3 rounded-lg border p-4 text-sm sm:flex-row sm:items-center sm:justify-between">
+        <p>
+          Every passage has been embedded and stored for search
+          {doc.embeddedAt ? ` (${formatDateTime(doc.embeddedAt)})` : ""}.
+        </p>
+        <Button asChild variant="outline" size="sm" className="shrink-0">
+          <Link href={`/search?document=${encodeURIComponent(doc.id)}`}>
+            <Search aria-hidden />
+            Search this document
+          </Link>
+        </Button>
+      </div>
     );
   }
   return null;
@@ -208,7 +221,8 @@ function DeleteButton({ document: doc }: { document: DocumentDto }) {
   );
 }
 
-export function DocumentDetails({ id }: { id: string }) {
+/** `page`: open the preview at this page (from a search result's link). */
+export function DocumentDetails({ id, page }: { id: string; page?: number }) {
   const query = useQuery({
     queryKey: documentKey(id),
     queryFn: ({ signal }) => getDocument(id, signal),
@@ -289,7 +303,11 @@ export function DocumentDetails({ id }: { id: string }) {
           </dl>
           <ProcessingNotice document={doc} />
           <div className="h-[60dvh] overflow-hidden rounded-lg border">
-            <Preview document={doc} file={file} />
+            <Preview
+              document={doc}
+              file={file}
+              page={page !== undefined && doc.pageCount && page <= doc.pageCount ? page : undefined}
+            />
           </div>
           {["EXTRACTED", "EMBEDDING", "READY"].includes(doc.status) && (
             <ChunkViewer key={doc.updatedAt} documentId={doc.id} />

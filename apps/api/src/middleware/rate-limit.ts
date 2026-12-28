@@ -112,3 +112,23 @@ export function uploadRateLimit(
     },
   });
 }
+
+/**
+ * Searches per signed-in user, on top of the general per-IP limit. Each
+ * search embeds the question, which costs real work on a local model and
+ * money with a hosted one.
+ */
+export function searchRateLimit(
+  env: Pick<Env, "SEARCH_RATE_LIMIT_MAX" | "SEARCH_RATE_LIMIT_WINDOW_MS">,
+) {
+  return rateLimit({
+    windowMs: env.SEARCH_RATE_LIMIT_WINDOW_MS,
+    limit: env.SEARCH_RATE_LIMIT_MAX,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    keyGenerator: (req) => `search:${currentUserId(req)}`,
+    handler: (_req, _res, next) => {
+      next(limited("Too many searches. Please wait a moment and try again.")());
+    },
+  });
+}

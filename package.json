@@ -36,7 +36,8 @@
     "embed:search": "pnpm --filter @pdf-chat/api embed:search",
     "vectors:search": "pnpm --filter @pdf-chat/api vectors:search",
     "vectors:reindex": "pnpm --filter @pdf-chat/api vectors:reindex",
-    "vectors:check": "pnpm --filter @pdf-chat/api vectors:check"
+    "vectors:check": "pnpm --filter @pdf-chat/api vectors:check",
+    "retrieval:calibrate": "pnpm --filter @pdf-chat/api retrieval:calibrate"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

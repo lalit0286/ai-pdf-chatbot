@@ -283,39 +283,47 @@ export function queueForEmbedding(
   });
 }
 
-// --- the learning tool (and, in Phase 8, retrieval) ---------------------------
+// --- retrieval (Phase 8) and the vectors:search tool -------------------------
 
-export interface SearchableDocument {
+export interface DocumentForSearch {
   id: string;
   filename: string;
   status: string;
   embeddingSpace: string | null;
 }
 
+/** Most documents one search looks at: far more than one person reads at once. */
+export const SEARCH_DOCUMENT_LIMIT = 1000;
+
 /**
- * The user's READY documents, all or those in `documentIds` (other users'
- * IDs simply match nothing). The caller searches only those READY in the
- * configured embedding space, and reports the others as needing reindexing.
+ * The user's documents, any status: all of them (newest first, at most
+ * SEARCH_DOCUMENT_LIMIT) or those in `documentIds`. Other users' IDs simply
+ * match nothing, so the caller can tell "not yours or missing" from "not
+ * ready". The caller searches only the READY ones in the configured
+ * embedding space and reports the others.
  */
-export function listReadyDocuments(
+export function listDocumentsForSearch(
   db: DatabaseClient,
   userId: string,
   documentIds?: readonly string[],
-): Promise<SearchableDocument[]> {
+): Promise<DocumentForSearch[]> {
   const ids = documentIds?.filter((id) => UUID.test(id));
   return db.document.findMany({
-    where: { userId, status: "READY", ...(ids ? { id: { in: ids } } : {}) },
+    where: { userId, ...(ids ? { id: { in: ids } } : {}) },
     orderBy: { createdAt: "desc" },
+    take: SEARCH_DOCUMENT_LIMIT,
     select: { id: true, filename: true, status: true, embeddingSpace: true },
   });
 }
 
 export interface ChunkForUser {
-  id: string;
+  chunkId: string;
   documentId: string;
   filename: string;
   pageNumber: number;
   chunkIndex: number;
+  startOffset: number;
+  endOffset: number;
   content: string;
 }
 
@@ -340,9 +348,17 @@ export function findChunksForUser(
         documentId: true,
         pageNumber: true,
         chunkIndex: true,
+        startOffset: true,
+        endOffset: true,
         content: true,
         document: { select: { filename: true } },
       },
     })
-    .then((rows) => rows.map(({ document, ...row }) => ({ ...row, filename: document.filename })));
+    .then((rows) =>
+      rows.map(({ document, id, ...row }) => ({
+        ...row,
+        chunkId: id,
+        filename: document.filename,
+      })),
+    );
 }

@@ -1,4 +1,4 @@
-// Browser tests for auth and documents: a real API, a real worker (with the
+// Browser tests for auth, documents and search: a real API, a real worker (with the
 // fake embedding provider and the local vector store), a real database and a
 // production build of the web app. Run with `pnpm test:e2e` from the root.
 import { existsSync } from "node:fs";
@@ -36,6 +36,9 @@ export const E2E_VECTOR_STORE_PATH = path.join(E2E_VECTOR_DIR, "vectors.sqlite")
 export const E2E_CHUNK_SIZE = 200;
 export const E2E_CHUNK_OVERLAP = 40;
 
+/** The fake provider scores by shared words: unrelated questions score about 0. */
+export const E2E_MIN_SCORE = 0.2;
+
 /** What the API and the worker share: the same database, storage and settings. */
 const backendEnv = {
   ...process.env,
@@ -52,6 +55,9 @@ const backendEnv = {
   EMBEDDING_API_KEY: "",
   VECTOR_STORE: "sqlite",
   VECTOR_STORE_PATH: E2E_VECTOR_STORE_PATH,
+  // Phase 8: the fake provider has no measured minimum score; this one
+  // separates its shared-word matches from unrelated questions.
+  RETRIEVAL_MIN_SCORE: String(E2E_MIN_SCORE),
 };
 
 export default defineConfig({
@@ -88,6 +94,7 @@ export default defineConfig({
         REGISTER_RATE_LIMIT_MAX: "1000",
         REFRESH_RATE_LIMIT_MAX: "1000",
         UPLOAD_RATE_LIMIT_MAX: "1000",
+        SEARCH_RATE_LIMIT_MAX: "1000",
         USER_STORAGE_QUOTA_BYTES: String(20 * E2E_UPLOAD_MAX_BYTES),
       },
     },
