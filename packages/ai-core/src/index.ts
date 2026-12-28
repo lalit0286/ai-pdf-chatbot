@@ -9,7 +9,8 @@
  *   chunking/    Phase 5      text -> chunks
  *   embeddings/  Phase 6      EmbeddingProvider interface, vector maths, embedding
  *                             spaces, batching and response validation
- *   interfaces/  Phases 7-9   VectorStore, LLMProvider
+ *   vector-store/ Phase 7     VectorStore interface, shared validation and scoring
+ *   interfaces/  Phases 8-9   LLMProvider
  *   retrieval/   Phase 8      question -> relevant chunks -> context
  *   prompts/     Phases 8-9   prompt templates
  */
@@ -68,3 +69,29 @@ export {
 } from "./embeddings/space";
 export { planBatches, type BatchLimits } from "./embeddings/batching";
 export { validateEmbeddings } from "./embeddings/validate";
+export {
+  DEFAULT_TOP_K,
+  isTemporaryVectorStoreError,
+  MAX_TOP_K,
+  VectorStoreError,
+  type DeleteOptions,
+  type StoredVectorKey,
+  type StoreOptions,
+  type VectorMatch,
+  type VectorQuery,
+  type VectorRecord,
+  type VectorStore,
+  type VectorStoreErrorKind,
+} from "./vector-store/vector-store";
+export {
+  checkedUnitVector,
+  checkQuery,
+  checkRecords,
+  compareMatches,
+  settle,
+  throwIfCancelled,
+  TopK,
+  unitCosine,
+  type CheckedQuery,
+  type CheckedRecord,
+} from "./vector-store/validate";

@@ -69,6 +69,7 @@ function processor(storage: FileStorage = t.storage) {
     logger,
     limits: LIMITS,
     chunking: CHUNKING,
+    queue,
   });
 }
 

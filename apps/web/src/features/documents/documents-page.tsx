@@ -22,13 +22,8 @@ import { useDocumentFilters } from "./use-document-filters";
 
 const PAGE_SIZE = 10;
 
-/**
- * Statuses offered in the filter: those a document can have now. READY
- * ("Ready") comes with search in Phase 7; until then it would find nothing.
- */
-const FILTER_STATUSES: readonly DocumentStatus[] = DOCUMENT_STATUSES.filter(
-  (status) => status !== "READY",
-);
+/** Statuses offered in the filter: all of them, in lifecycle order. */
+const FILTER_STATUSES: readonly DocumentStatus[] = DOCUMENT_STATUSES;
 
 function StorageMeter({ storage }: { storage: DocumentListResponse["storage"] | undefined }) {
   if (!storage) return <Skeleton className="h-4 w-40" />;
@@ -100,7 +95,7 @@ function DocumentRow({ document }: { document: DocumentDto }) {
           {document.filename}
         </span>
         <span className="sm:order-none">
-          <StatusBadge status={document.status} />
+          <StatusBadge status={document.status} needsReindex={document.needsReindex} />
         </span>
         <span className="text-muted-foreground col-start-2 text-xs sm:col-start-auto sm:text-right sm:text-sm">
           {formatBytes(document.fileSize)}

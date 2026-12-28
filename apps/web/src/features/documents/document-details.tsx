@@ -1,6 +1,6 @@
 "use client";
 
-import type { DocumentDto } from "@pdf-chat/shared";
+import type { DocumentDto, DocumentStatus } from "@pdf-chat/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, ArrowLeft, Download, LoaderCircle, Trash2 } from "lucide-react";
 import Link from "next/link";
@@ -127,22 +127,39 @@ function ProcessingNotice({ document: doc }: { document: DocumentDto }) {
         className="text-muted-foreground flex items-center gap-2 rounded-lg border p-4 text-sm"
       >
         <LoaderCircle className="size-4 animate-spin motion-reduce:animate-none" aria-hidden />
-        {doc.status === "PENDING"
-          ? "Waiting to be processed. This page updates by itself."
-          : "Extracting text and splitting it into chunks. This page updates by itself."}
+        {IN_PROGRESS_MESSAGES[doc.status] ?? "Processing. This page updates by itself."}
       </div>
     );
   }
-  if (doc.status === "EXTRACTED") {
+  if (doc.needsReindex) {
+    return (
+      <p className="text-destructive rounded-lg border p-4 text-sm" data-testid="reindex-notice">
+        This document was indexed with a different embedding model than the one configured now, so
+        it won&apos;t be searched until it is reindexed. An administrator can run{" "}
+        <code>pnpm vectors:reindex</code>.
+      </p>
+    );
+  }
+  if (doc.status === "READY") {
     return (
       <p className="text-muted-foreground rounded-lg border p-4 text-sm">
-        The text has been extracted and split into chunks. It can&apos;t be searched or chatted with
-        yet: that comes in a later update.
+        Every passage has been embedded and stored for search
+        {doc.embeddedAt ? ` (${formatDateTime(doc.embeddedAt)})` : ""}. Chatting with it comes in a
+        later update.
       </p>
     );
   }
   return null;
 }
+
+const IN_PROGRESS_MESSAGES: Partial<Record<DocumentStatus, string>> = {
+  PENDING: "Waiting to be processed. This page updates by itself.",
+  PROCESSING: "Extracting text and splitting it into chunks. This page updates by itself.",
+  EXTRACTED:
+    "The text is split into chunks, waiting to be embedded. If it stays here, no embedding provider may be configured. This page updates by itself.",
+  EMBEDDING:
+    "Embedding the chunks and storing them for search. Large documents, or a provider's rate limit, can make this take a while. This page updates by itself.",
+};
 
 function DeleteButton({ document: doc }: { document: DocumentDto }) {
   const [open, setOpen] = useState(false);
@@ -252,7 +269,7 @@ export function DocumentDetails({ id }: { id: string }) {
             <div>
               <dt className="text-muted-foreground">Status</dt>
               <dd className="mt-1">
-                <StatusBadge status={doc.status} />
+                <StatusBadge status={doc.status} needsReindex={doc.needsReindex} />
               </dd>
             </div>
             <div>
@@ -274,7 +291,7 @@ export function DocumentDetails({ id }: { id: string }) {
           <div className="h-[60dvh] overflow-hidden rounded-lg border">
             <Preview document={doc} file={file} />
           </div>
-          {(doc.status === "EXTRACTED" || doc.status === "READY") && (
+          {["EXTRACTED", "EMBEDDING", "READY"].includes(doc.status) && (
             <ChunkViewer key={doc.updatedAt} documentId={doc.id} />
           )}
         </>

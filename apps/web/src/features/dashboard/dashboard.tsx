@@ -138,7 +138,7 @@ export function Dashboard() {
                     >
                       <FileText className="text-muted-foreground size-5 shrink-0" aria-hidden />
                       <span className="min-w-0 flex-1 truncate font-medium">{doc.filename}</span>
-                      <StatusBadge status={doc.status} />
+                      <StatusBadge status={doc.status} needsReindex={doc.needsReindex} />
                       <span className="text-muted-foreground hidden text-sm sm:inline">
                         {formatDate(doc.createdAt)}
                       </span>

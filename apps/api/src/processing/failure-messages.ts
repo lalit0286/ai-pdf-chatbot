@@ -22,3 +22,17 @@ export const FAILURE_MESSAGES = {
 
 export const tooManyPagesMessage = (max: number) =>
   `This PDF has more than ${max.toLocaleString("en-US")} pages, the most that can be processed.`;
+
+/** Failures while embedding (Phase 7). Stored passages are kept unless the message says otherwise. */
+export const EMBEDDING_FAILURE_MESSAGES = {
+  quota:
+    "The embedding service's usage quota is used up. The passages embedded so far are kept: retry later and only the rest will be sent.",
+  unavailable:
+    "The embedding service was unavailable or kept limiting requests. The passages embedded so far are kept: please retry later.",
+  configuration:
+    "Embedding failed because of a configuration problem on the server. Please contact the administrator, then retry.",
+  inputTooLong:
+    "Some passages were too long for the embedding model. Retry to split the text again with the current settings.",
+  gaveUp: "Embedding failed several times. Please try again later.",
+  noChunks: "No text passages were found to embed. Retry to extract the text again.",
+} as const;

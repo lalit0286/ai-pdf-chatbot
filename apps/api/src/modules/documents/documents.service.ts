@@ -22,7 +22,7 @@ import {
 import type { Logger } from "pino";
 import { z } from "zod";
 import type { Env } from "../../config/env";
-import { QueueNotReadyError, type JobQueue } from "../../jobs/job-queue";
+import { QueueNotReadyError, type JobEnqueuer } from "../../jobs/job-queue";
 import type { FileStorage } from "../../storage/file-storage";
 import { AppError } from "../../utils/app-error";
 import type { ReceivedUpload } from "./receive-upload";
@@ -33,7 +33,12 @@ export interface DocumentsServiceDependencies {
   db: DatabaseClient;
   storage: FileStorage;
   env: DocumentsEnv;
-  queue: Pick<JobQueue, "enqueueProcessing">;
+  queue: JobEnqueuer;
+  /**
+   * The embedding space of the configured provider, or undefined when none
+   * is configured. READY documents embedded in another space need reindexing.
+   */
+  embeddingSpace?: string | undefined;
 }
 
 /** Storage keys are random: nothing in them comes from the user. */
@@ -41,8 +46,21 @@ export function newStorageKey(): string {
   return `documents/${randomUUID()}.pdf`;
 }
 
+/**
+ * Whether a READY document's vectors were made in a different embedding
+ * space from the configured one. Unknown (no provider configured) is false:
+ * nothing can search then anyway.
+ */
+export function needsReindex(document: Document, configuredSpace: string | undefined): boolean {
+  return (
+    document.status === "READY" &&
+    configuredSpace !== undefined &&
+    document.embeddingSpace !== configuredSpace
+  );
+}
+
 /** The API's view of a document. Leaves out storageKey and originalFilename. */
-export function toDocumentDto(document: Document): DocumentDto {
+export function toDocumentDto(document: Document, configuredSpace?: string): DocumentDto {
   return {
     id: document.id,
     filename: document.filename,
@@ -52,6 +70,8 @@ export function toDocumentDto(document: Document): DocumentDto {
     pageCount: document.pageCount,
     // Written by the worker for users to read; technical details stay in the logs.
     processingError: document.status === "FAILED" ? document.processingError : null,
+    embeddedAt: document.status === "READY" ? (document.embeddedAt?.toISOString() ?? null) : null,
+    needsReindex: needsReindex(document, configuredSpace),
     createdAt: document.createdAt.toISOString(),
     updatedAt: document.updatedAt.toISOString(),
   };
@@ -84,7 +104,15 @@ export function quotaExceeded(quotaBytes: number): AppError {
   );
 }
 
-export function createDocumentsService({ db, storage, env, queue }: DocumentsServiceDependencies) {
+export function createDocumentsService({
+  db,
+  storage,
+  env,
+  queue,
+  embeddingSpace,
+}: DocumentsServiceDependencies) {
+  const dto = (document: Document) => toDocumentDto(document, embeddingSpace);
+
   async function usage(userId: string): Promise<StorageUsage> {
     return {
       usedBytes: await getStorageUsage(db, userId),
@@ -95,6 +123,8 @@ export function createDocumentsService({ db, storage, env, queue }: DocumentsSer
 
   return {
     usage,
+    /** The API's view of a document, with needsReindex for the configured model. */
+    toDto: dto,
 
     /**
      * Records a stored upload, if it fits the quota, and queues its
@@ -123,7 +153,7 @@ export function createDocumentsService({ db, storage, env, queue }: DocumentsSer
         await removeFile(upload.storageKey, log, "over quota");
         throw quotaExceeded(env.USER_STORAGE_QUOTA_BYTES);
       }
-      return toDocumentDto(result.document);
+      return dto(result.document);
     },
 
     async list(userId: string, query: DocumentListQuery): Promise<DocumentListResponse> {
@@ -137,7 +167,7 @@ export function createDocumentsService({ db, storage, env, queue }: DocumentsSer
         usage(userId),
       ]);
       return {
-        items: items.map(toDocumentDto),
+        items: items.map(dto),
         page: query.page,
         pageSize: query.pageSize,
         total,
@@ -154,13 +184,18 @@ export function createDocumentsService({ db, storage, env, queue }: DocumentsSer
     },
 
     /**
-     * Sends a failed document back to the queue. Repeating the call while it
-     * is queued or processing changes nothing, so a double click is safe.
+     * Sends a failed document back to the queue: to embedding if its chunks
+     * are saved (vectors already stored are kept, so only the rest is paid
+     * for), otherwise to extraction. Repeating the call while it is queued
+     * or processing changes nothing, so a double click is safe.
      */
     async retry(userId: string, id: string, log: Logger): Promise<DocumentDto> {
       const documentId = parseId(id);
-      const result = await requeueFailedDocument(db, userId, documentId, async (tx) => {
-        const queued = await queue.enqueueProcessing(documentId, tx);
+      const result = await requeueFailedDocument(db, userId, documentId, async (tx, stage) => {
+        const queued =
+          stage === "embed"
+            ? await queue.enqueueEmbedding(documentId, tx)
+            : await queue.enqueueProcessing(documentId, tx);
         // The previous job may still be finishing: the recovery sweep queues
         // the document once it is done, within a few minutes.
         if (!queued) log.info({ documentId }, "retry: previous job still active");
@@ -173,7 +208,7 @@ export function createDocumentsService({ db, storage, env, queue }: DocumentsSer
       }
       const document = await findDocument(db, userId, documentId);
       if (!document) throw notFound();
-      return toDocumentDto(document);
+      return dto(document);
     },
 
     /** The document's chunks, a page at a time, with the settings that made them. */
@@ -204,12 +239,21 @@ export function createDocumentsService({ db, storage, env, queue }: DocumentsSer
     },
 
     /**
-     * Deletes the row, then the file. The user sees the document gone even
-     * if removing the file fails; that failure is logged with the key, and
-     * the file is then an orphan that `pnpm storage:cleanup` finds.
+     * Deletes the row (its chunks go with it), then the file. The removal of
+     * its vectors is queued in the same transaction and done by the worker,
+     * so the document disappears for the user at once even if the vector
+     * store is down; the job retries until it can.
+     *
+     * The user sees the document gone even if removing the file fails; that
+     * failure is logged with the key, and the file is then an orphan that
+     * `pnpm storage:cleanup` finds.
      */
     async remove(userId: string, id: string, log: Logger): Promise<void> {
-      const deleted = await deleteDocument(db, userId, parseId(id));
+      const deleted = await deleteDocument(db, userId, parseId(id), async (tx, document) => {
+        await queue.enqueueVectorCleanup(document.id, tx);
+      }).catch((error: unknown) => {
+        throw queueUnavailable(error);
+      });
       if (!deleted) throw notFound();
       await removeFile(deleted.storageKey, log, "after deleting its document", deleted.id);
     },

@@ -16,6 +16,7 @@ import {
   documentListResponseSchema,
   documentResponseSchema,
   type DocumentDto,
+  type DocumentResponse,
 } from "@pdf-chat/shared";
 import type { Express } from "express";
 import { pino } from "pino";
@@ -23,8 +24,12 @@ import request, { type Response } from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../../app";
 import { loadEnv } from "../../config/env";
-import type { JobQueue } from "../../jobs/job-queue";
-import { PgBossJobQueue } from "../../jobs/pg-boss-queue";
+import type { JobEnqueuer } from "../../jobs/job-queue";
+import {
+  DELETE_VECTORS_QUEUE,
+  EMBED_DOCUMENT_QUEUE,
+  PgBossJobQueue,
+} from "../../jobs/pg-boss-queue";
 import type { FileStorage } from "../../storage/file-storage";
 import { makePdf } from "../../test/pdf-fixtures";
 import { BASE_TEST_ENV } from "../../test/test-env";
@@ -57,7 +62,8 @@ function buildApp(
   deps: {
     db?: DatabaseClient;
     storage?: FileStorage;
-    queue?: Pick<JobQueue, "enqueueProcessing">;
+    queue?: JobEnqueuer;
+    embeddingSpace?: string;
   } = {},
 ): Express {
   const env = loadEnv({
@@ -77,8 +83,16 @@ function buildApp(
     db: deps.db ?? db,
     storage: deps.storage ?? t.storage,
     queue: deps.queue ?? queue,
+    embeddingSpace: deps.embeddingSpace,
   });
 }
+
+/** The real queue's enqueue methods, to override one of them. */
+const queueMethods = (q: PgBossJobQueue): JobEnqueuer => ({
+  enqueueProcessing: (id, tx) => q.enqueueProcessing(id, tx),
+  enqueueEmbedding: (id, tx) => q.enqueueEmbedding(id, tx),
+  enqueueVectorCleanup: (id, tx) => q.enqueueVectorCleanup(id, tx),
+});
 
 const tokens = createAccessTokens(loadEnv({ ...BASE_TEST_ENV, DATABASE_URL: databaseUrl }));
 
@@ -359,7 +373,8 @@ describe("POST /api/documents", () => {
 
   it("creates neither the document nor its file when queueing the job fails", async () => {
     const ann = await newUser();
-    const failingQueue = {
+    const failingQueue: JobEnqueuer = {
+      ...queueMethods(queue),
       enqueueProcessing: () => Promise.reject(new Error("job insert failed")),
     };
     const res = await upload(ann, makePdf(), { target: buildApp({}, { queue: failingQueue }) });
@@ -622,6 +637,68 @@ describe("a single document", () => {
     expect(again.status).toBe(404);
   });
 
+  it("queues the removal of its vectors in the same transaction", async () => {
+    const ann = await newUser();
+    const document = uploaded(await upload(ann, makePdf()));
+    const res = await request(app)
+      .delete(`/api/documents/${document.id}`)
+      .set("Authorization", ann.auth);
+    expect(res.status).toBe(204);
+    expect((await queuedJobs(db, DELETE_VECTORS_QUEUE)).map((job) => job.documentId)).toEqual([
+      document.id,
+    ]);
+  });
+
+  it("deletes nothing when the vector cleanup cannot be queued", async () => {
+    const ann = await newUser();
+    const failingQueue: JobEnqueuer = {
+      ...queueMethods(queue),
+      enqueueVectorCleanup: () => Promise.reject(new Error("job insert failed")),
+    };
+    const target = buildApp({}, { queue: failingQueue });
+    const document = uploaded(await upload(ann, makePdf(), { target }));
+    const res = await request(target)
+      .delete(`/api/documents/${document.id}`)
+      .set("Authorization", ann.auth);
+    expect(res.status).toBe(500);
+    expect(await db.document.count({ where: { id: document.id } })).toBe(1);
+    expect(await filesOnDisk()).toHaveLength(1);
+  });
+
+  it("shows needsReindex for a READY document embedded in another space", async () => {
+    const ann = await newUser();
+    const target = buildApp({}, { embeddingSpace: "space-now" });
+    const current = uploaded(await upload(ann, makePdf(), { target }));
+    const old = uploaded(await upload(ann, makePdf(), { target }));
+    const waiting = uploaded(await upload(ann, makePdf(), { target }));
+    const embeddedAt = new Date();
+    await db.document.update({
+      where: { id: current.id },
+      data: { status: "READY", embeddingSpace: "space-now", embeddedAt },
+    });
+    await db.document.update({
+      where: { id: old.id },
+      data: { status: "READY", embeddingSpace: "space-before", embeddedAt },
+    });
+    const get = async (id: string) =>
+      (await request(target).get(`/api/documents/${id}`).set("Authorization", ann.auth))
+        .body as DocumentResponse;
+    expect((await get(current.id)).document).toMatchObject({
+      needsReindex: false,
+      embeddedAt: embeddedAt.toISOString(),
+    });
+    expect((await get(old.id)).document.needsReindex).toBe(true);
+    expect((await get(waiting.id)).document).toMatchObject({
+      needsReindex: false,
+      embeddedAt: null,
+    });
+    // Without a configured provider nothing can be judged: never "needs reindex".
+    const unknown = (
+      await request(app).get(`/api/documents/${old.id}`).set("Authorization", ann.auth)
+    ).body as DocumentResponse;
+    expect(unknown.document.needsReindex).toBe(false);
+  });
+
   it("keeps the delete, and logs the orphan, when removing the file fails", async () => {
     const ann = await newUser();
     const failing: FileStorage = Object.assign(Object.create(t.storage) as FileStorage, {
@@ -830,13 +907,44 @@ describe("POST /api/documents/:id/retry", () => {
   it("refuses a document that has not failed, and changes nothing", async () => {
     const ann = await newUser();
     const document = uploaded(await upload(ann, makePdf()));
-    await db.document.update({ where: { id: document.id }, data: { status: "EXTRACTED" } });
+    await db.document.update({ where: { id: document.id }, data: { status: "READY" } });
     const res = await retry(ann, document.id);
     expect(res.status).toBe(409);
     expect(errorCode(res)).toBe("CONFLICT");
     expect((await db.document.findUniqueOrThrow({ where: { id: document.id } })).status).toBe(
-      "EXTRACTED",
+      "READY",
     );
+  });
+
+  it("sends a document that failed while embedding back to embedding, keeping its chunks", async () => {
+    const ann = await newUser();
+    const document = uploaded(await upload(ann, makePdf()));
+    await clearJobs(db);
+    await db.document.update({
+      where: { id: document.id },
+      data: {
+        status: "FAILED",
+        processingError: "quota",
+        embeddingAttempts: 5,
+        chunks: {
+          create: [
+            { chunkIndex: 0, pageNumber: 1, content: "x", startOffset: 0, endOffset: 1, length: 1 },
+          ],
+        },
+      },
+    });
+    const res = await retry(ann, document.id);
+    expect(res.status).toBe(202);
+    expect(await db.document.findUniqueOrThrow({ where: { id: document.id } })).toMatchObject({
+      status: "EXTRACTED",
+      processingError: null,
+      embeddingAttempts: 0,
+    });
+    expect(await db.documentChunk.count({ where: { documentId: document.id } })).toBe(1);
+    expect(await queuedJobs(db)).toEqual([]);
+    expect((await queuedJobs(db, EMBED_DOCUMENT_QUEUE)).map((job) => job.documentId)).toEqual([
+      document.id,
+    ]);
   });
 
   it("answers 202 without a second job while the document is already queued", async () => {

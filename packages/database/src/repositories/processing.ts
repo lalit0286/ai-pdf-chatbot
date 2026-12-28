@@ -67,11 +67,15 @@ export type SaveResult = "saved" | "gone" | "superseded";
  *   then removes the chunks too). Never chunks without a document.
  * - Two runs for the same document serialise on that lock; the second
  *   simply replaces the first's identical chunks.
+ * - `afterSave` queues the embedding job in the same transaction, so an
+ *   EXTRACTED document always has one (or the recovery sweep adds it).
  */
 export function saveExtraction(
   db: DatabaseClient,
   documentId: string,
   { pageCount, chunks, chunkingSettings }: ExtractionResult,
+  /** Runs in the same transaction once the chunks are saved: queues the embedding. */
+  afterSave?: (tx: TransactionClient) => Promise<void>,
 ): Promise<SaveResult> {
   return db.$transaction(
     async (tx) => {
@@ -94,8 +98,14 @@ export function saveExtraction(
           chunkingSettings,
           processedAt: new Date(),
           processingError: null,
+          // New chunks have new IDs: whatever was embedded before no longer
+          // describes them. The embedder removes the old vectors.
+          embeddingSpace: null,
+          embeddedAt: null,
+          embeddingAttempts: 0,
         },
       });
+      await afterSave?.(tx);
       return "saved";
     },
     // Large documents insert many chunks: allow more than the 5 s default.
@@ -123,36 +133,45 @@ export async function markDocumentFailed(
 
 export type RequeueResult = "requeued" | "already_queued" | "not_failed" | "not_found";
 
+/** Where a retried document starts again. */
+export type RetryStage = "extract" | "embed";
+
 /**
- * Sends a FAILED document back to the queue, for its owner only. The status
- * change and the job are written in one transaction (`enqueue` receives it).
- * A second call while the first is queued or running is a harmless no-op
- * ("already_queued"), so a double click starts one run, not two.
+ * Sends a FAILED document back to the queue, for its owner only. A document
+ * that failed while embedding still has its chunks: it goes back to
+ * EXTRACTED and only the embedding runs again (vectors already stored are
+ * kept). Otherwise it goes back to PENDING and is extracted again.
+ *
+ * The status change and the job are written in one transaction (`enqueue`
+ * receives it, and the stage). A second call while the first is queued or
+ * running is a harmless no-op ("already_queued"), so a double click starts
+ * one run, not two.
  */
 export function requeueFailedDocument(
   db: DatabaseClient,
   userId: string,
   documentId: string,
-  enqueue: (tx: TransactionClient) => Promise<void>,
+  enqueue: (tx: TransactionClient, stage: RetryStage) => Promise<void>,
 ): Promise<RequeueResult> {
   return db.$transaction(async (tx) => {
-    const [requeued] = await tx.document.updateManyAndReturn({
-      where: { id: documentId, userId, status: "FAILED" },
-      data: { status: "PENDING", processingError: null, processingAttempts: 0 },
-      select: { id: true },
-    });
-    if (requeued) {
-      await enqueue(tx);
-      return "requeued";
+    const [row] = await tx.$queryRaw<{ status: string }[]>`
+      SELECT status::text AS status FROM documents
+      WHERE id = ${documentId}::uuid AND user_id = ${userId}::uuid FOR UPDATE`;
+    if (!row) return "not_found";
+    if (row.status !== "FAILED") {
+      return ["PENDING", "PROCESSING", "EXTRACTED", "EMBEDDING"].includes(row.status)
+        ? "already_queued"
+        : "not_failed";
     }
-    const current = await tx.document.findUnique({
-      where: { id_userId: { id: documentId, userId } },
-      select: { status: true },
+    const hasChunks = (await tx.documentChunk.count({ where: { documentId } })) > 0;
+    await tx.document.update({
+      where: { id: documentId },
+      data: hasChunks
+        ? { status: "EXTRACTED", processingError: null, embeddingAttempts: 0 }
+        : { status: "PENDING", processingError: null, processingAttempts: 0 },
     });
-    if (!current) return "not_found";
-    return current.status === "PENDING" || current.status === "PROCESSING"
-      ? "already_queued"
-      : "not_failed";
+    await enqueue(tx, hasChunks ? "embed" : "extract");
+    return "requeued";
   });
 }
 

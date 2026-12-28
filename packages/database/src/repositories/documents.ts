@@ -86,11 +86,24 @@ export function deleteDocument(
   db: DatabaseClient,
   userId: string,
   documentId: string,
+  /**
+   * Runs in the same transaction after the row is deleted: queues the
+   * cleanup of the document's vectors, so the cleanup exists if and only if
+   * the delete commits.
+   */
+  afterDelete?: (tx: TransactionClient, deleted: DeletedDocument) => Promise<void>,
 ): Promise<DeletedDocument | null> {
-  return nullIfNotFound(
-    db.document.delete({
+  const remove = (client: DatabaseClient | TransactionClient) =>
+    client.document.delete({
       where: { id_userId: { id: documentId, userId } },
       select: { id: true, storageKey: true },
+    });
+  if (!afterDelete) return nullIfNotFound(remove(db));
+  return nullIfNotFound(
+    db.$transaction(async (tx) => {
+      const deleted = await remove(tx);
+      await afterDelete(tx, deleted);
+      return deleted;
     }),
   );
 }

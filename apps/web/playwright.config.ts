@@ -1,5 +1,6 @@
-// Browser tests for auth and documents: a real API, a real worker, a real
-// database and a production build of the web app. Run with `pnpm test:e2e` from the root.
+// Browser tests for auth and documents: a real API, a real worker (with the
+// fake embedding provider and the local vector store), a real database and a
+// production build of the web app. Run with `pnpm test:e2e` from the root.
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -24,6 +25,13 @@ export const ACCESS_TOKEN_TTL_SECONDS = 5;
 /** How long until the API rejects it: the lifetime plus its 5-second clock tolerance. */
 export const ACCESS_TOKEN_REJECTED_AFTER_MS = (ACCESS_TOKEN_TTL_SECONDS + 5 + 1) * 1000;
 
+/**
+ * The worker's vectors: the local SQLite store, in a temporary directory
+ * the API and the worker share. Removed in globalSetup and globalTeardown.
+ */
+export const E2E_VECTOR_DIR = path.join(tmpdir(), "pdf-chat-e2e-vectors");
+export const E2E_VECTOR_STORE_PATH = path.join(E2E_VECTOR_DIR, "vectors.sqlite");
+
 /** Small, so a short test PDF still makes several overlapping chunks. */
 export const E2E_CHUNK_SIZE = 200;
 export const E2E_CHUNK_OVERLAP = 40;
@@ -38,6 +46,12 @@ const backendEnv = {
   UPLOAD_MAX_BYTES: String(E2E_UPLOAD_MAX_BYTES),
   CHUNK_SIZE: String(E2E_CHUNK_SIZE),
   CHUNK_OVERLAP: String(E2E_CHUNK_OVERLAP),
+  // Phase 7: the fake embedding provider (offline, no key, tests only) and
+  // the local vector store, so documents go all the way to Ready.
+  EMBEDDING_PROVIDER: "fake",
+  EMBEDDING_API_KEY: "",
+  VECTOR_STORE: "sqlite",
+  VECTOR_STORE_PATH: E2E_VECTOR_STORE_PATH,
 };
 
 export default defineConfig({
@@ -78,7 +92,7 @@ export default defineConfig({
       },
     },
     {
-      // The background worker: extracts and chunks what the API queues. It
+      // The background worker: extracts, chunks and embeds what the API queues. It
       // has no port, so wait for its startup log line instead.
       command: "pnpm --filter @pdf-chat/api exec tsx src/worker.ts",
       wait: { stdout: /worker started/ },

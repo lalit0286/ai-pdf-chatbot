@@ -19,7 +19,10 @@
     "storage:cleanup": "tsx --env-file-if-exists=../../.env src/scripts/storage-cleanup.ts",
     "chunk:pdf": "tsx src/scripts/chunk-pdf.ts",
     "embed:compare": "tsx --env-file-if-exists=../../.env src/scripts/embed-compare.ts",
-    "embed:search": "tsx --env-file-if-exists=../../.env src/scripts/embed-search.ts"
+    "embed:search": "tsx --env-file-if-exists=../../.env src/scripts/embed-search.ts",
+    "vectors:search": "tsx --env-file-if-exists=../../.env src/scripts/vectors-search.ts",
+    "vectors:reindex": "tsx --env-file-if-exists=../../.env src/scripts/vectors-reindex.ts",
+    "vectors:check": "tsx --env-file-if-exists=../../.env src/scripts/vectors-check.ts"
   },
   "dependencies": {
     "@pdf-chat/ai-core": "workspace:*",

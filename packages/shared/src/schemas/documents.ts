@@ -1,25 +1,42 @@
 import { z } from "zod";
 
-export const DOCUMENT_STATUSES = ["PENDING", "PROCESSING", "EXTRACTED", "READY", "FAILED"] as const;
+export const DOCUMENT_STATUSES = [
+  "PENDING",
+  "PROCESSING",
+  "EXTRACTED",
+  "EMBEDDING",
+  "READY",
+  "FAILED",
+] as const;
 export const documentStatusSchema = z.enum(DOCUMENT_STATUSES);
 export type DocumentStatus = z.infer<typeof documentStatusSchema>;
 
 /**
- * What the UI calls each status. EXTRACTED is the end of processing for now:
- * the text is extracted and chunked, but nothing can search it until
- * embeddings (Phase 6) and vector search (Phase 7) exist, so it must not
- * read as "ready".
+ * What the UI calls each status, in lifecycle order: PENDING -> PROCESSING
+ * (extracting) -> EXTRACTED (chunks saved, waiting to be embedded) ->
+ * EMBEDDING -> READY (every chunk has a vector), or FAILED at any step.
+ * EXTRACTED is also where documents wait while no embedding provider is
+ * configured, so it must not read as "ready".
  */
 export const DOCUMENT_STATUS_LABELS: Record<DocumentStatus, string> = {
   PENDING: "Queued",
   PROCESSING: "Extracting text",
   EXTRACTED: "Text extracted",
+  EMBEDDING: "Embedding",
   READY: "Ready",
   FAILED: "Failed",
 };
 
 /** Statuses that will change on their own: the UI polls while any is shown. */
-export const IN_PROGRESS_STATUSES: readonly DocumentStatus[] = ["PENDING", "PROCESSING"];
+export const IN_PROGRESS_STATUSES: readonly DocumentStatus[] = [
+  "PENDING",
+  "PROCESSING",
+  "EXTRACTED",
+  "EMBEDDING",
+];
+
+/** Shown next to a READY document whose vectors come from another embedding model. */
+export const NEEDS_REINDEX_LABEL = "Needs reindexing";
 
 /** The only type accepted for upload. */
 export const PDF_MIME_TYPE = "application/pdf";
@@ -40,6 +57,15 @@ export const documentSchema = z.object({
   pageCount: z.number().int().nonnegative().nullable(),
   /** Why processing failed, worded for users. Only when status is FAILED. */
   processingError: z.string().nullable(),
+  /** When every chunk was embedded and stored. Set once READY. */
+  embeddedAt: z.iso.datetime().nullable(),
+  /**
+   * READY, but its vectors come from a different embedding model or settings
+   * than the one configured now. It will not be searched until it is
+   * reindexed (`pnpm vectors:reindex`): mixing models gives meaningless
+   * scores.
+   */
+  needsReindex: z.boolean(),
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
 });

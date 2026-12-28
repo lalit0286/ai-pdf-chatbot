@@ -2,10 +2,12 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import { buildPdf, makePdf, makeTextPdf } from "../../api/src/test/pdf-fixtures";
+import { DatabaseSync } from "node:sqlite";
 import {
   ACCESS_TOKEN_REJECTED_AFTER_MS,
   API_URL,
   E2E_UPLOAD_MAX_BYTES,
+  E2E_VECTOR_STORE_PATH,
 } from "../playwright.config";
 
 const PASSWORD = "correct horse battery staple";
@@ -78,10 +80,8 @@ test("uploads several files, flags the bad ones, pages, searches, previews, down
   const list = documentList(page);
   await expect(list.getByRole("listitem")).toHaveCount(10);
   await expect(page.getByText("11 documents · Page 1 of 2")).toBeVisible();
-  // Real statuses: processed in the background, but never claimed to be
-  // "Ready" before search exists.
-  await expect(list.getByText("Text extracted").first()).toBeVisible({ timeout: 30_000 });
-  await expect(list.getByText("Ready", { exact: true })).toHaveCount(0);
+  // Real statuses, followed by polling: extracted, embedded, then Ready.
+  await expect(list.getByText("Ready", { exact: true })).toHaveCount(10, { timeout: 60_000 });
   await page.getByRole("button", { name: "Next" }).click();
   await expect(page).toHaveURL(/[?&]page=2/);
   await expect(list.getByRole("listitem")).toHaveCount(1);
@@ -247,7 +247,7 @@ test("processes an upload in the background, shows its chunks, and retries a fai
   const list = documentList(page);
   const guideRow = list.getByRole("listitem").filter({ hasText: "guide.pdf" });
   const lockedRow = list.getByRole("listitem").filter({ hasText: "locked.pdf" });
-  await expect(guideRow).toContainText("Text extracted", { timeout: 30_000 });
+  await expect(guideRow).toContainText("Ready", { timeout: 30_000 });
   await expect(lockedRow).toContainText("Failed", { timeout: 30_000 });
   await expect(lockedRow.getByTestId("processing-error")).toHaveText(
     "This PDF is password-protected. Remove the password, then upload it again.",
@@ -274,4 +274,69 @@ test("processes an upload in the background, shows its chunks, and retries a fai
   await expect(page.getByRole("alert").filter({ hasText: "Processing failed" })).toBeVisible({
     timeout: 30_000,
   });
+});
+
+/** Vectors the worker stored for a document, read straight from the SQLite store. */
+function storedVectors(documentId: string): number {
+  const db = new DatabaseSync(E2E_VECTOR_STORE_PATH, { readOnly: true });
+  try {
+    const row = db
+      .prepare("SELECT count(*) AS n FROM vectors WHERE document_id = ?")
+      .get(documentId) as { n: number };
+    return row.n;
+  } finally {
+    db.close();
+  }
+}
+
+test("uploads a PDF, watches it become Ready, then deletes it and its vectors", async ({
+  page,
+}) => {
+  await register(page);
+  await page.getByRole("link", { name: "Documents" }).click();
+  await chooseFiles(page, [
+    { name: "handbook.pdf", mimeType: "application/pdf", buffer: makeTextPdf(3) },
+  ]);
+  await expect(uploadRow(page, "handbook.pdf")).toContainText("Uploaded");
+
+  // The list follows it to Ready by itself.
+  const row = documentList(page).getByRole("listitem").filter({ hasText: "handbook.pdf" });
+  await expect(row.locator("[data-status]")).toHaveAttribute("data-status", "READY", {
+    timeout: 30_000,
+  });
+  await expect(row).toContainText("Ready");
+  await expect(row.getByTestId("needs-reindex")).toHaveCount(0);
+
+  // Details: Ready, embedded, chunks still shown.
+  await row.getByRole("link").click();
+  await expect(page.getByRole("heading", { name: "handbook.pdf" })).toBeVisible();
+  const documentId = new URL(page.url()).pathname.split("/").at(-1) ?? "";
+  await expect(page.getByText(/Every passage has been embedded and stored/)).toBeVisible();
+  const chunks = page.getByRole("list", { name: "Chunks" }).getByRole("listitem");
+  await expect(chunks.first()).toBeVisible();
+  // One vector per chunk, in the store the worker wrote.
+  const total = Number(
+    (
+      await page
+        .getByText(/\d+ chunks?/)
+        .first()
+        .textContent()
+    )?.match(/(\d+) chunk/)?.[1] ?? 0,
+  );
+  expect(storedVectors(documentId)).toBeGreaterThan(0);
+  if (total > 0) expect(storedVectors(documentId)).toBe(total);
+
+  // The dashboard shows it as Ready too.
+  await page.getByRole("link", { name: "Dashboard" }).click();
+  await expect(
+    page.getByRole("link", { name: /handbook\.pdf/ }).locator("[data-status]"),
+  ).toHaveAttribute("data-status", "READY");
+
+  // Delete: gone for the user at once, and the worker removes the vectors.
+  await page.getByRole("link", { name: /handbook\.pdf/ }).click();
+  await page.getByRole("button", { name: "Delete" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByText("Deleted “handbook.pdf”")).toBeVisible();
+  await expect(page.getByText("No documents yet")).toBeVisible();
+  await expect.poll(() => storedVectors(documentId), { timeout: 30_000 }).toBe(0);
 });

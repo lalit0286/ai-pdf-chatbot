@@ -25,6 +25,6 @@ export const formatDateTime = (iso: string) => dateTimeFormat.format(new Date(is
 
 /**
  * What the UI calls a status. EXTRACTED is "Text extracted", not "Ready":
- * the document cannot be searched or chatted with until Phases 6 and 7.
+ * only READY documents have every chunk embedded and stored.
  */
 export const statusLabel = (status: DocumentStatus) => DOCUMENT_STATUS_LABELS[status];

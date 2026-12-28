@@ -15,6 +15,8 @@ const documentFor = (name: string): DocumentDto => ({
   status: "PENDING",
   pageCount: null,
   processingError: null,
+  embeddedAt: null,
+  needsReindex: false,
   createdAt: "2026-12-27T00:00:00.000Z",
   updatedAt: "2026-12-27T00:00:00.000Z",
 });

@@ -2,7 +2,7 @@
 
 Upload PDFs, ask questions, and get streamed answers that cite the passages they came from.
 
-**Status: Phase 6 of 12.** Accounts work, and signed-in users can upload PDFs, see them listed, preview, download and delete them, within a per-user storage quota. A background worker extracts each PDF's text and splits it into chunks, which the document page shows. Phase 6 adds [embedding providers](#embeddings) (Gemini, OpenAI-compatible such as Ollama) and two command-line tools to try them. The app itself does not embed yet: documents still end at **Text extracted**, and vector storage and search arrive in Phase 7.
+**Status: Phase 7 of 12.** Accounts work, and signed-in users can upload PDFs, see them listed, preview, download and delete them, within a per-user storage quota. A background worker extracts each PDF's text, splits it into chunks, [embeds](#embeddings) every chunk and stores the vectors in a [vector store](#vector-store), then marks the document **Ready**. A command-line tool searches the stored vectors by meaning. There is no search or chat in the web app yet: retrieval arrives in Phase 8, answers in Phase 9.
 
 ## Requirements
 
@@ -28,27 +28,30 @@ Open http://localhost:3000. It should say **API connected** and offer **Create a
 
 ## Commands
 
-| Command                       | What it does                                                                             |
-| ----------------------------- | ---------------------------------------------------------------------------------------- |
-| `pnpm dev`                    | Runs the web app, the API and the worker, with reload                                    |
-| `pnpm dev:api`/`pnpm dev:web` | Runs one app (`dev:api` runs the API and its worker)                                     |
-| `pnpm dev:worker`             | Runs only the background worker                                                          |
-| `pnpm check`                  | Formatting, lint, types and unit tests                                                   |
-| `pnpm test`                   | Unit tests only (no database needed)                                                     |
-| `pnpm test:db`                | Integration tests against PostgreSQL                                                     |
-| `pnpm test:e2e`               | Browser tests (see below)                                                                |
-| `pnpm build` / `pnpm start`   | Builds and runs the production bundles                                                   |
-| `pnpm format`                 | Formats the code                                                                         |
-| `pnpm db:up` / `pnpm db:down` | Starts / stops the Docker database                                                       |
-| `pnpm db:migrate`             | Creates and applies a migration (dev)                                                    |
-| `pnpm db:deploy`              | Applies pending migrations, no prompts                                                   |
-| `pnpm db:generate`            | Regenerates the Prisma client                                                            |
-| `pnpm db:studio`              | Opens Prisma Studio to browse the data                                                   |
-| `pnpm storage:cleanup`        | Reports stored files without documents and documents without files ([details](#cleanup)) |
-| `pnpm chunk:pdf <file.pdf>`   | Prints a PDF's chunks and statistics, no database needed ([details](#the-learning-tool)) |
-| `pnpm embed:compare`          | Embeds sentences, prints their similarities ([details](#the-learning-tools))             |
-| `pnpm embed:search <pdf> "q"` | Searches one PDF by meaning, in memory ([details](#the-learning-tools))                  |
-| `pnpm test:embeddings:live`   | Provider contract against the real provider; only with `EMBEDDING_LIVE_TEST=1`           |
+| Command                       | What it does                                                                                    |
+| ----------------------------- | ----------------------------------------------------------------------------------------------- |
+| `pnpm dev`                    | Runs the web app, the API and the worker, with reload                                           |
+| `pnpm dev:api`/`pnpm dev:web` | Runs one app (`dev:api` runs the API and its worker)                                            |
+| `pnpm dev:worker`             | Runs only the background worker                                                                 |
+| `pnpm check`                  | Formatting, lint, types and unit tests                                                          |
+| `pnpm test`                   | Unit tests only (no database needed)                                                            |
+| `pnpm test:db`                | Integration tests against PostgreSQL                                                            |
+| `pnpm test:e2e`               | Browser tests (see below)                                                                       |
+| `pnpm build` / `pnpm start`   | Builds and runs the production bundles                                                          |
+| `pnpm format`                 | Formats the code                                                                                |
+| `pnpm db:up` / `pnpm db:down` | Starts / stops the Docker database                                                              |
+| `pnpm db:migrate`             | Creates and applies a migration (dev)                                                           |
+| `pnpm db:deploy`              | Applies pending migrations, no prompts                                                          |
+| `pnpm db:generate`            | Regenerates the Prisma client                                                                   |
+| `pnpm db:studio`              | Opens Prisma Studio to browse the data                                                          |
+| `pnpm storage:cleanup`        | Reports stored files without documents and documents without files ([details](#cleanup))        |
+| `pnpm chunk:pdf <file.pdf>`   | Prints a PDF's chunks and statistics, no database needed ([details](#the-learning-tool))        |
+| `pnpm embed:compare`          | Embeds sentences, prints their similarities ([details](#the-learning-tools))                    |
+| `pnpm embed:search <pdf> "q"` | Searches one PDF by meaning, in memory ([details](#the-learning-tools))                         |
+| `pnpm test:embeddings:live`   | Provider contract against the real provider; only with `EMBEDDING_LIVE_TEST=1`                  |
+| `pnpm vectors:search`         | Searches a user's stored vectors by meaning ([details](#the-search-tool))                       |
+| `pnpm vectors:reindex`        | Re-embeds missing or outdated vectors; dry run by default ([details](#reindex-and-check))       |
+| `pnpm vectors:check`          | Reports missing, stale and orphaned vectors; dry run by default ([details](#reindex-and-check)) |
 
 ## Architecture
 
@@ -114,7 +117,7 @@ users ─┬─< documents ─┬─< document_chunks
 | `messages`               | Chat messages, with a JSON citation snapshot in `sources`     |
 | `refresh_tokens`         | Hashes of refresh tokens (used from Phase 3)                  |
 
-**Embeddings are not stored in PostgreSQL.** They will live behind the vector-store interface (Phase 7), keyed by document and chunk IDs.
+**Embeddings are not stored in PostgreSQL.** They live behind the [vector-store interface](#vector-store), keyed by chunk ID and embedding space. PostgreSQL records only which embedding space each Ready document was indexed in (`documents.embedding_space`), and the embedding bookkeeping (`embedding_attempts`, `embedding_started_at`, `embedded_at`).
 
 ### Deletes
 
@@ -400,18 +403,23 @@ After an upload, a separate **worker process** reads the PDF, extracts its text 
 
 ### Statuses
 
-| Status       | Label in the UI     | Means                                                                                   |
-| ------------ | ------------------- | --------------------------------------------------------------------------------------- |
-| `PENDING`    | **Queued**          | Uploaded, and its job is waiting for a worker                                           |
-| `PROCESSING` | **Extracting text** | A worker is on it (or was, and died: see below)                                         |
-| `EXTRACTED`  | **Text extracted**  | Text and chunks are saved. **Not searchable yet**: embedding and search come in Phase 7 |
-| `FAILED`     | **Failed**          | With a readable reason. **Retry** queues it again                                       |
-| `READY`      | **Ready**           | Not used yet: Phase 7 sets it once the chunks are embedded and searchable               |
+| Status       | Label in the UI     | Means                                                                                       |
+| ------------ | ------------------- | ------------------------------------------------------------------------------------------- |
+| `PENDING`    | **Queued**          | Uploaded, and its job is waiting for a worker                                               |
+| `PROCESSING` | **Extracting text** | A worker is on it (or was, and died: see below)                                             |
+| `EXTRACTED`  | **Text extracted**  | Text and chunks are saved, and the embedding job is queued (or waits for a provider)        |
+| `EMBEDDING`  | **Embedding**       | A worker is embedding the chunks and storing the vectors ([details](#embedding-a-document)) |
+| `READY`      | **Ready**           | Every chunk has a vector in the store, in the recorded embedding space                      |
+| `FAILED`     | **Failed**          | With a readable reason. **Retry** queues it again                                           |
+
+A **Ready** document embedded with another provider, model, dimension or input format than the configured one also shows **Needs reindexing** (derived, not stored). It is never searched with the wrong model: see [Keeping PostgreSQL and the vector store consistent](#keeping-postgresql-and-the-vector-store-consistent).
 
 ```
-upload ──► PENDING ──► PROCESSING ──► EXTRACTED            (Phase 7 continues from here)
-                           │
-                           └──► FAILED ──retry──► PENDING
+upload ──► PENDING ──► PROCESSING ──► EXTRACTED ──► EMBEDDING ──► READY
+                           │                            │
+                           └──► FAILED ◄────────────────┘
+                                  │ retry: to EXTRACTED if its chunks are saved
+                                  └──────► (only the missing vectors are embedded), else to PENDING
 ```
 
 ### The job flow
@@ -529,7 +537,7 @@ All are validated at startup: the API and the worker refuse to start with, say, 
 
 ## Embeddings
 
-Phase 6 adds the **embedding provider**: the piece that turns a chunk of text into a vector, so that Phase 7 can store vectors and search them by meaning. Nothing in the app calls it yet. The worker still stops at **Text extracted**, because there is nowhere to keep vectors until Phase 7. Two command-line tools let you try it on your own sentences and PDFs now.
+The **embedding provider** (Phase 6) is the piece that turns a chunk of text into a vector. Since Phase 7 the worker calls it for every chunk and keeps the vectors in the [vector store](#vector-store). Two command-line tools let you try it on your own sentences and PDFs without the app.
 
 ### The ideas, with small numbers
 
@@ -550,7 +558,7 @@ Real dimensions have no labels like these. The model learned them by reading pai
 - **Cosine similarity** is the dot product divided by both lengths, which leaves only the angle: cat/kitten = 1.385 / (1.2083 × 1.1511) = **0.9958**, cat/car = 0.345 / (1.2083 × 0.9760) = **0.2926**. 1 means the same direction, 0 unrelated, −1 opposite.
 - **Euclidean distance** is the straight line between the points: cat to kitten, the differences are (0.05, 0.05, −0.1), so √(0.0025 + 0.0025 + 0.01) = **0.1225**. Cat to car is **1.3124**. Smaller is closer.
 
-All three rank results the same way when every vector has **length 1** (is _normalized_). Then the dot product _is_ the cosine, and distance² = 2 − 2·cosine. After normalizing, cat to kitten is √(2 − 2 × 0.9958) = 0.0918. Without normalizing they can disagree. Take the query `[1, 0, 0]`, a near match `[0.9, 0.1, 0]` (cosine 0.994, dot 0.9) and a long vector 45° away, `[5, 5, 0]` (cosine 0.707, dot 5). The dot product prefers the worse match just because it is longer. **This app normalizes every vector it receives**, so the choice of measure stops mattering. Phase 7 can use the dot product, which is the cheapest of the three.
+All three rank results the same way when every vector has **length 1** (is _normalized_). Then the dot product _is_ the cosine, and distance² = 2 − 2·cosine. After normalizing, cat to kitten is √(2 − 2 × 0.9958) = 0.0918. Without normalizing they can disagree. Take the query `[1, 0, 0]`, a near match `[0.9, 0.1, 0]` (cosine 0.994, dot 0.9) and a long vector 45° away, `[5, 5, 0]` (cosine 0.707, dot 5). The dot product prefers the worse match just because it is longer. **This app normalizes every vector it receives**, so the choice of measure stops mattering. The vector store uses the dot product, which is the cheapest of the three.
 
 **3. Embedding models vs generation models.**
 
@@ -565,7 +573,7 @@ For a sense of scale, a 300-page PDF is about 200,000 tokens. Embedding it once 
 
 **4. Dimensions** are how many numbers each vector has. More dimensions can hold finer distinctions; fewer are cheaper. Stored as 4-byte floats, a 768-dimension vector takes 3 KB and a 3072-dimension one 12 KB. For 100,000 chunks that is 307 MB against 1.2 GB, and every search compares that many more numbers. Models trained with _Matryoshka_ representation learning (gemini-embedding-2, text-embedding-3-*, EmbeddingGemma) put the most important information first, so a vector can be cut to its first 768 numbers and renormalized for a small loss in quality. Google recommends 768, 1536 or 3072. This app uses **768**.
 
-**5. Vectors from different models can never be compared.** Each model invents its own coordinate system while training. The same "cat" might be `[0.9, 0.8, 0.1]` in model A and `[0.1, −0.7, 0.6]` in model B. Comparing them gives a cosine of 0.9 × 0.1 + 0.8 × (−0.7) + 0.1 × 0.6 = −0.41 (before dividing by the lengths): "unrelated", for the same word. Position 17 in one model means nothing in another, even when the lengths match. The same applies to one model at different dimensions, or with different input formatting. So every provider has an [embedding space id](#embedding-spaces), and Phase 7 will refuse to mix vectors from two spaces.
+**5. Vectors from different models can never be compared.** Each model invents its own coordinate system while training. The same "cat" might be `[0.9, 0.8, 0.1]` in model A and `[0.1, −0.7, 0.6]` in model B. Comparing them gives a cosine of 0.9 × 0.1 + 0.8 × (−0.7) + 0.1 × 0.6 = −0.41 (before dividing by the lengths): "unrelated", for the same word. Position 17 in one model means nothing in another, even when the lengths match. The same applies to one model at different dimensions, or with different input formatting. So every provider has an [embedding space id](#embedding-spaces), and the vector store keeps spaces apart: a search names its space and never sees another's vectors.
 
 **6. Questions and documents are embedded differently by some models.** A question ("How do I reset my password?") is short and asks; the passage that answers it ("Open Settings, choose Security, then…") is long and states. These are _asymmetric_ models: trained to bring a question close to its answer, not to other questions like it. To make that work, they need to be told which side a text is on. gemini-embedding-2 and EmbeddingGemma take a prefix (`task: search result | query: …` for questions, `title: none | text: …` for passages). nomic-embed-text uses `search_query:` and `search_document:`. gemini-embedding-001 takes a task type in the request. A question embedded as a document drifts towards other questions. That is why the interface has separate `embedQuery` and `embedDocuments` methods, and why the formatting is part of the embedding space.
 
@@ -708,7 +716,7 @@ Built once, in `embedding-client.ts`, and used by every provider:
 | `input_too_long`   | no        | over the model's limit                  |
 | `invalid_response` | no        | wrong dimensions, malformed JSON        |
 
-`isTemporaryEmbeddingError(error)` is what Phase 7's job will use: temporary means throw, so the queue retries later; permanent means mark the document `FAILED`.
+`isTemporaryEmbeddingError(error)` is what the embedding job uses: temporary means throw, so the queue retries later; permanent means mark the document `FAILED`.
 
 ### Token counting
 
@@ -744,7 +752,7 @@ The chunks themselves are still measured in **characters** (`CHUNK_SIZE`). At st
 | `EMBEDDING_TIMEOUT_MS`       | 30000                                           | 1,000 to 600,000                                                  |
 | `EMBEDDING_MAX_RETRIES`      | 4                                               | 0 to 10                                                           |
 
-All are optional in Phase 6. Once `EMBEDDING_PROVIDER` is set, the API and the worker validate them at startup, require only what that provider needs, and list every problem without echoing any value. An empty value (`EMBEDDING_MODEL=`) counts as unset. Phase 7 will make a provider required.
+All are optional: without `EMBEDDING_PROVIDER`, the worker still extracts documents but leaves them at **Text extracted**, and embeds them once a provider is configured (the recovery sweep queues them). Once `EMBEDDING_PROVIDER` is set, the API and the worker validate them at startup, require only what that provider needs, and list every problem without echoing any value. An empty value (`EMBEDDING_MODEL=`) counts as unset. Phase 7 will make a provider required.
 
 ### The learning tools
 
@@ -789,6 +797,152 @@ node apps/api/dist/scripts/embed-compare.js  # the same, from a production build
 - Concurrency is limited per process. Several workers share the provider's rate limit only through retries.
 - Usage and cost are logged, not stored.
 
+## Vector store
+
+Phase 7 stores one vector per chunk and finishes the pipeline: after chunking, the worker embeds the chunks, stores the vectors, and marks the document **Ready**. The vector store is an interface ([`packages/ai-core/src/vector-store`](packages/ai-core/src/vector-store/vector-store.ts)) with two implementations in `apps/api/src/integrations/vector-store`: an in-memory one for tests, and a local SQLite file for development. No real vector database is chosen: [docs/adding-a-vector-store.md](docs/adding-a-vector-store.md) explains how to add one and what to compare.
+
+### The ideas, with small numbers
+
+**1. What a vector database does that a normal index doesn't.** A B-tree index answers "which rows have `filename = 'report.pdf'`" or "`created_at` between two dates": exact values, or ranges along one dimension. A vector search asks "which of these 768-number lists point most nearly the same way as this one?". Take three 2-D chunk vectors, `A = [0.9, 0.1]`, `B = [0.1, 0.9]` and `C = [0.7, 0.7]`, and the query `q = [1, 0]`. Their cosines with `q` are 0.99, 0.11 and 0.71, so the order is A, C, B. No ordering of the rows by one column gives that, and it changes with every question. A vector database stores the lists, computes these scores quickly over millions of rows, filters them (by user, by document), and keeps them in step with inserts and deletes.
+
+**2. Exact versus approximate (ANN) search.** _Exact_ search scores the query against every vector: perfect recall, and time grows with the count. With 100,000 chunks of 768 dimensions that is 76.8 million multiplications per question. Memory is the vectors themselves: 100,000 × 768 × 4 bytes ≈ 307 MB as 32-bit floats. _Approximate_ nearest-neighbour (ANN) indexes skip most vectors. They answer in about logarithmic time but may miss a true neighbour: _recall_ is the share of the true top-K they return, typically tuned to 95–99%. The index also costs memory on top of the vectors. The common one is **HNSW** (Hierarchical Navigable Small World), a graph with layers:
+
+```
+layer 2:   A ─────────────── K                 few nodes, long links: jump across the space
+layer 1:   A ───── F ─────── K ───── P
+layer 0:   A ─ B ─ F ─ G ─ H ─ K ─ M ─ P ─ Q    every vector, linked to its near neighbours
+```
+
+A search enters at the top, walks greedily towards the query, drops a layer, and repeats. At the bottom it explores the neighbourhood (`ef_search` candidates) and returns the best K. More links (`m`) and candidates mean better recall, more memory and slower searches. This app's local store is **exact**, so you can read every step.
+
+**3. Filtering by user: before or after the search.** Ann asks a question; the closest chunk in the whole store is Bob's (score 0.95), and Ann's best is 0.80. With _post-filtering_ (search the global top-5, then drop other users' chunks), Bob's chunks can fill all five places and Ann gets fewer than five results, possibly none. With _pre-filtering_ (only Ann's vectors are candidates), she always gets her own top-5. It is also the safer design, because other users' vectors never take part. ANN indexes make pre-filtering hard, since the graph links cross users. Real databases offer filtered HNSW, iterative scans or one partition per tenant. This app filters by user and embedding space **before** scoring: in SQL (`WHERE user_id = ? AND space = ?`) in the SQLite store. The interface makes `userId` and `embeddingSpace` required, so a search without them does not type-check, and an empty value is rejected at run time. An empty document list returns nothing, not everything.
+
+**4. Top-K and thresholds.** Top-K takes the K best matches, however weak they are: ask about volcanoes in a cookbook and you still get 5 chunks. A minimum score drops matches below a cut-off. That cut-off is model-specific. One model scores related passages around 0.8 and unrelated ones around 0.5. Another (an older OpenAI model is a known example) scores almost everything between 0.7 and 0.9. Shortening the vectors or changing the input format moves the scores too. So a threshold tuned for one model can return everything, or nothing, after a model change. The interface takes `topK` (default 5, at most 100) and an optional `minScore`. Phase 8 will choose values by measuring with the real model (`pnpm vectors:search` prints the scores). Scores are always **cosine similarity, −1 to 1, higher is closer**, and ties are ordered by chunk ID so results are stable. An adapter whose database returns a distance must convert it (for example, similarity = 1 − cosine distance).
+
+**5. Why PostgreSQL and the vector store drift apart, and how this design recovers.** They are two systems without a shared transaction. A worker can store 40 of 100 vectors and die. A user can delete a document while its vectors are being written. The vector store can be down when a delete happens. Or the model can change, so old vectors belong to another space. The rules:
+
+- **PostgreSQL is the truth** about documents, chunks and statuses. The vector store is derived and can be rebuilt (`pnpm vectors:reindex`).
+- **READY is set last**, in a transaction that locks the row and checks the chunks are unchanged, after the store has confirmed every vector. A document is never Ready with missing vectors.
+- **Writes are idempotent** (upsert by chunk ID and space), so a retry repeats nothing harmful. Stale vectors (old chunk IDs, other spaces) are deleted at the start of each run.
+- **A delete queues a cleanup job in its own transaction.** The document disappears for the user at once, even if the vector store is down. The job retries for hours, and an **orphan sweep** every 30 minutes removes vectors whose document no longer exists.
+- **A space mismatch means "needs reindex"**, never a silent search: Ready documents record their `embedding_space`, and the search tool searches only documents in the configured one.
+- **`pnpm vectors:check`** reports any drift that is left.
+
+### The interface
+
+```ts
+interface VectorStore {
+  upsert(records: VectorRecord[], options?): Promise<void>; // idempotent, all or nothing
+  search(query: VectorQuery, options?): Promise<VectorMatch[]>; // userId and embeddingSpace required
+  deleteByDocument(documentId, options?): Promise<number>; // optionally keeping current chunks
+  listByDocument(documentId, options?): Promise<StoredVectorKey[]>; // keys only
+  listDocumentIds(options?): Promise<string[]>; // for the consistency check
+  close(): Promise<void>;
+}
+// VectorRecord: { chunkId, documentId, userId, embeddingSpace, vector }. No chunk text.
+// VectorQuery:  { userId, embeddingSpace, vector, documentIds?, topK?, minScore? }
+// VectorMatch:  { chunkId, documentId, score }  (cosine similarity, higher is closer)
+```
+
+Every call takes an optional `signal` for cancellation. Errors are `VectorStoreError`, of kind `invalid_input`, `dimension_mismatch`, `unavailable`, `cancelled` or `closed`. Only `unavailable` and `cancelled` are temporary (retried). Each embedding space fixes its dimensions with its first vector, and a vector or query of another length is rejected. The shared checks (`checkRecords`, `checkQuery`, `TopK`) live in ai-core, so every adapter validates the same way. No database-specific type appears in the interface.
+
+### The local store (SQLite)
+
+`VECTOR_STORE=sqlite`, the default, keeps vectors in one file, by default `apps/api/storage/vectors/vectors.sqlite` (git ignores it). It uses Node's built-in [`node:sqlite`](https://nodejs.org/api/sqlite.html), so there is nothing to install or compile, on macOS, Linux and Windows alike. The supported Node versions (22.18+, 24.11+) have it without a flag. Node 24.12 prints `ExperimentalWarning: SQLite is an experimental feature` once per process. The API is stable enough for a development store and is marked "release candidate" from Node 24.15 and 25.7.
+
+- **Search is exact and readable:** `SELECT` the user's vectors in the space, decode each 32-bit float blob, score it with the Phase 6 `dotProduct` (vectors are normalized), and keep the best K. See [`sqlite-vector-store.ts`](apps/api/src/integrations/vector-store/sqlite-vector-store.ts).
+- **Two processes at once:** the worker writes while the API (in Phase 8) and the commands read. The file uses SQLite's WAL journal, so readers don't block the writer. Writes take a lock with a 5-second busy timeout, and opening retries if another process is setting the file up. A test runs two processes writing and searching the same new file at the same moment.
+- **Local disk only:** WAL needs every process on the same machine; it [does not work over a network filesystem](https://sqlite.org/wal.html). Don't put the file on a network drive or a synced folder.
+
+**Measured on this Mac (Apple Silicon, Node 24.12), 768 dimensions, one user's vectors, exact search:**
+
+| Vectors of that user | Write all | One search |
+| -------------------- | --------- | ---------- |
+| 1,000                | 0.1 s     | 14 ms      |
+| 10,000               | 0.5 s     | 134 ms     |
+| 50,000               | 2.6 s     | 711 ms     |
+
+Search time grows linearly, at about 14 ms per 1,000 vectors. A 100-page PDF makes roughly 300–500 chunks at the default chunk size, so one user with a few dozen documents stays well under 100 ms. Beyond about **20,000 vectors per user** a search takes a quarter of a second or more, which is the point to move to a real vector database with an ANN index. Other limits: one machine only, so no scaling out. Each search reads every vector of the user into memory one at a time. There is no index on the vectors themselves.
+
+**Known caveat:** the SQLite bundled with Node 24.12 is 3.50.4. SQLite's WAL page describes a rare WAL-reset bug in versions 3.7.0 to 3.51.2, fixed in 3.51.3. That is acceptable for a development store whose contents can be rebuilt with `pnpm vectors:reindex --all --force --apply`; it is one more reason not to use it in production. `VECTOR_STORE=memory` is refused unless `NODE_ENV=test`, and the API and worker warn when the SQLite store runs with `NODE_ENV=production`.
+
+### Embedding a document
+
+The worker's `embed-document` job ([`document-embedder.ts`](apps/api/src/processing/document-embedder.ts)) is queued by the extraction transaction itself:
+
+1. Claim the document: `EXTRACTED` or `EMBEDDING` → `EMBEDDING`, attempts + 1.
+2. Load its chunks from PostgreSQL. Delete stored vectors that match no current chunk or come from another space. List what is already stored.
+3. Embed only the **missing** chunks, 64 at a time, storing each group before the next. Between groups, check the document still exists: if it was deleted, stop and delete what was stored.
+4. Confirm every chunk has a vector, then set `READY` with `embedding_space` and `embedded_at` in a locked transaction. If the document vanished just before, delete the vectors.
+
+| What happens                                        | Result                                                                                                    |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Rate limit, provider 5xx/timeout, store unavailable | Retried with backoff: 30 s, 1, 2, 4… up to 30 min, 10 times (about 2.5 h in all). Stored vectors are kept |
+| …last retry fails, but this run stored vectors      | Stays `EMBEDDING`; the recovery sweep queues it again after 45 minutes without progress                   |
+| …last retry fails and nothing was stored            | `FAILED`: "The embedding service was unavailable…". **Retry** embeds only what is missing                 |
+| Quota used up                                       | `FAILED` at once ("quota is used up… only the rest will be sent"), vectors kept                           |
+| Input too long for the model                        | `FAILED`, and the chunks are deleted, so **Retry** re-extracts with the current `CHUNK_SIZE`              |
+| Bad key, bad request, invalid response              | `FAILED`: "a configuration problem on the server"                                                         |
+| Worker crashes every time                           | After 12 runs without progress, `FAILED`                                                                  |
+
+Free tiers: one document is embedded at a time per worker. Attempts count runs since the last progress, so a large document that a per-minute limit slows down is not failed while it keeps moving. The recovery sweep also queues documents left at `EXTRACTED` by earlier phases (or while no provider was configured) once the worker has a provider.
+
+### Keeping PostgreSQL and the vector store consistent
+
+See idea 5 above for the rules. Three jobs and two sweeps carry them out:
+
+| Mechanism                             | When               | Does                                                                 |
+| ------------------------------------- | ------------------ | -------------------------------------------------------------------- |
+| `process-document` → `embed-document` | Upload; extraction | Queued in the same transaction as the row change                     |
+| `delete-document-vectors`             | Document deleted   | Removes its vectors; retries for about 14 hours if the store is down |
+| Recovery sweep (every 2 min)          | Always             | Requeues stuck `PENDING`/`PROCESSING`, and `EXTRACTED`/`EMBEDDING`   |
+| Orphan sweep (every 30 min)           | Always             | Deletes vectors whose document is gone                               |
+
+### Reindex and check
+
+```bash
+pnpm vectors:reindex --all                  # dry run: documents, chunks, ~tokens to send
+pnpm vectors:reindex --document <id>        # one document
+pnpm vectors:reindex --all --apply          # queue the work; the worker embeds what is missing
+pnpm vectors:reindex --all --force --apply  # delete and re-embed everything
+pnpm vectors:check                          # missing, stale and orphaned vectors; needs-reindex
+pnpm vectors:check --apply                  # also delete orphaned and stale vectors
+```
+
+The reindex dry run counts only the chunks without a vector in the configured space, with the provider's input formatting included in the token estimate. Documents being extracted or embedded are skipped. `--apply` sets each document back to **Text extracted** and queues its job in one transaction. Missing vectors are never "fixed" by `check`: they need a reindex.
+
+### The search tool
+
+```bash
+pnpm vectors:search --user ann@example.com "How long is the warranty?" [--document <id> …] [--top 5] [--min-score 0.3]
+```
+
+It embeds the question with the configured provider and searches the **real stored vectors**, only that user's and only documents Ready in the configured space (others are listed as needing reindexing). It fetches the text from PostgreSQL, scoped to the user again, and prints score, file, page, chunk and a short preview, plus the embedding and search times. The question is sent to the provider; the tool says so before sending.
+
+### Settings
+
+| Variable            | Default                          | Meaning                                                          |
+| ------------------- | -------------------------------- | ---------------------------------------------------------------- |
+| `VECTOR_STORE`      | `sqlite`                         | `sqlite` (local file) or `memory` (tests only)                   |
+| `VECTOR_STORE_PATH` | `storage/vectors/vectors.sqlite` | The SQLite file, relative to `apps/api`; keep it on a local disk |
+
+### Tests
+
+- One **contract suite** ([`vector-store-contract.ts`](apps/api/src/integrations/vector-store/vector-store-contract.ts)) runs against both stores: insert, replace, order, ties, top-K, minimum score, document filter, empty filter, user isolation (Bob's exact match never reaches Ann, even by Bob's document ID), delete, wrong dimensions, separate spaces, cancellation, close, and persistence across a reopen (SQLite). A new adapter runs the same suite.
+- Two processes writing and searching one SQLite file at once.
+- Embedder (`pnpm test:db`): full success, failure halfway then a retry that sends only the missing chunks, rate limits with progress, every permanent error, running twice, re-extraction, a model change, deletion during embedding and just before Ready, the store offline, cleanup and the orphan sweep, the recovery sweep, and the whole pipeline through the real queue with SQLite.
+- Reindex and check, against the test database.
+- Browser: upload a PDF, watch it become Ready, check its vectors in the SQLite file, delete it and see the vectors go.
+
+All of these use the fake embedding provider: offline, no key.
+
+### Known gaps
+
+- **Not tried with a real embedding provider** during Phase 7: no key or local model was available. The pipeline, commands and search tool ran only with the fake provider in tests. Scores from the fake provider mean nothing (it hashes words).
+- The local store is exact and single-machine (above). There is no ANN index.
+- The web app has no search yet (Phase 8). Reindexing is an operator command, not a button.
+- A reindex with `--force` deletes vectors before queueing. If the queue fails in between, the document stays Ready with missing vectors until the next reindex. `vectors:check` reports it.
+
 ## Adding shadcn/ui components
 
 ```bash
@@ -810,7 +964,7 @@ pnpm dlx shadcn@latest add dialog
 4. **PDF upload and storage (done)**
 5. **PDF extraction and chunking (done)**
 6. **Embedding providers (done)**
-7. Vector-store interface and mock
+7. **Vector-store interface and local store (done)**
 8. RAG retrieval
 9. LLM integration and streaming
 10. Chat interface and citations

@@ -1,4 +1,8 @@
-import { findUnfinishedDocuments, type DatabaseClient } from "@pdf-chat/database";
+import {
+  findDocumentsToEmbed,
+  findUnfinishedDocuments,
+  type DatabaseClient,
+} from "@pdf-chat/database";
 import type { Logger } from "pino";
 import type { JobQueue } from "../jobs/job-queue";
 import { describeError } from "./safe-error";
@@ -8,6 +12,8 @@ export interface RecoverySweepOptions {
   pendingForMs: number;
   /** PROCESSING for longer than this: queue it (again). */
   processingForMs: number;
+  /** EMBEDDING with no progress for longer than this: queue it (again). */
+  embeddingForMs: number;
   /** Documents per sweep. */
   batchSize: number;
 }
@@ -17,6 +23,8 @@ export const RECOVERY_SWEEP: RecoverySweepOptions = {
   // Longer than a normal run; a crashed run's own job is retried by the
   // queue's heartbeat check well before this.
   processingForMs: 30 * 60_000,
+  // Longer than the longest retry wait of the embedding queue.
+  embeddingForMs: 45 * 60_000,
   batchSize: 500,
 };
 
@@ -27,7 +35,12 @@ export const RECOVERY_SWEEP: RecoverySweepOptions = {
  * - left PENDING by a retry whose enqueue was dropped because the previous
  *   job was still finishing;
  * - left PROCESSING after its job ran out of retries while the worker kept
- *   dying (MAX_PROCESSING_ATTEMPTS then ends it as FAILED).
+ *   dying (MAX_PROCESSING_ATTEMPTS then ends it as FAILED);
+ * and, with `embed` (a worker that has an embedding provider):
+ * - EXTRACTED with no job: extracted before Phase 7, or while no provider
+ *   was configured;
+ * - EMBEDDING with no progress for a while: its worker died, or a slow free
+ *   tier used up one job's retries while still making progress.
  *
  * Safe to run at any time, from any number of workers: the queue holds at
  * most one live job per document and drops the rest. Returns the number of
@@ -38,6 +51,7 @@ export async function sweepUnfinishedDocuments(
   queue: JobQueue,
   options: RecoverySweepOptions = RECOVERY_SWEEP,
   now = new Date(),
+  { embed = false }: { embed?: boolean } = {},
 ): Promise<number> {
   const ids = await findUnfinishedDocuments(db, {
     olderThan: new Date(now.getTime() - options.pendingForMs),
@@ -48,6 +62,15 @@ export async function sweepUnfinishedDocuments(
   for (const id of ids) {
     if (await queue.enqueueProcessing(id)) queued += 1;
   }
+  if (!embed) return queued;
+  const toEmbed = await findDocumentsToEmbed(db, {
+    olderThan: new Date(now.getTime() - options.pendingForMs),
+    embeddingFor: new Date(now.getTime() - options.embeddingForMs),
+    limit: options.batchSize,
+  });
+  for (const id of toEmbed) {
+    if (await queue.enqueueEmbedding(id)) queued += 1;
+  }
   return queued;
 }
 
@@ -57,18 +80,23 @@ export function startRecoverySweep({
   queue,
   logger,
   intervalMs,
+  embed = false,
 }: {
   db: DatabaseClient;
   queue: JobQueue;
   logger: Logger;
   intervalMs: number;
+  /** Also queue documents waiting for embedding (the worker has a provider). */
+  embed?: boolean;
 }): () => void {
   let running = false;
   const sweep = async () => {
     if (running) return;
     running = true;
     try {
-      const queued = await sweepUnfinishedDocuments(db, queue);
+      const queued = await sweepUnfinishedDocuments(db, queue, RECOVERY_SWEEP, new Date(), {
+        embed,
+      });
       if (queued > 0) logger.info({ queued }, "recovery sweep queued documents");
     } catch (error) {
       logger.warn({ error: describeError(error) }, "recovery sweep failed");

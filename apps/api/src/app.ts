@@ -4,7 +4,7 @@ import express, { type Express } from "express";
 import helmet from "helmet";
 import type { Logger } from "pino";
 import type { Env } from "./config/env";
-import type { JobQueue } from "./jobs/job-queue";
+import type { JobEnqueuer } from "./jobs/job-queue";
 import type { FileStorage } from "./storage/file-storage";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler";
 import { generalRateLimit } from "./middleware/rate-limit";
@@ -23,14 +23,23 @@ export interface AppDependencies {
   db: DatabaseClient;
   storage: FileStorage;
   /** The API only enqueues; the worker process runs the jobs. */
-  queue: Pick<JobQueue, "enqueueProcessing">;
+  queue: JobEnqueuer;
+  /** The configured embedding space, if any: see DocumentsServiceDependencies. */
+  embeddingSpace?: string | undefined;
 }
 
 /**
  * Builds the Express app without opening a port, so tests can drive it directly.
  * Dependencies are passed in rather than imported, so tests can replace them.
  */
-export function createApp({ env, logger, db, storage, queue }: AppDependencies): Express {
+export function createApp({
+  env,
+  logger,
+  db,
+  storage,
+  queue,
+  embeddingSpace,
+}: AppDependencies): Express {
   const app = express();
   app.set("trust proxy", env.TRUST_PROXY_HOPS);
 
@@ -72,7 +81,7 @@ export function createApp({ env, logger, db, storage, queue }: AppDependencies):
     "/api/documents",
     documentsRouter({
       env,
-      documents: createDocumentsService({ db, storage, env, queue }),
+      documents: createDocumentsService({ db, storage, env, queue, embeddingSpace }),
       storage,
       accessTokens,
     }),

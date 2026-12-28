@@ -3,7 +3,7 @@ import { createDatabaseClient, isDatabaseReachable } from "@pdf-chat/database";
 import { createApp } from "./app";
 import { loadEnv, type Env } from "./config/env";
 import { createLogger } from "./config/logger";
-import { reportEmbeddingSetup } from "./integrations/embeddings/startup";
+import { setUpEmbeddingProvider } from "./integrations/embeddings/startup";
 import { PgBossJobQueue } from "./jobs/pg-boss-queue";
 import { startQueueInBackground } from "./jobs/start-queue";
 import { startTokenCleanup } from "./modules/auth/token-cleanup";
@@ -33,10 +33,12 @@ const storage = await createFileStorage(env).catch((error: unknown) => {
 });
 // The API only enqueues jobs (inside the upload transaction); the worker
 // process, `src/worker.ts`, runs them.
-reportEmbeddingSetup(env, logger);
+// Only its embedding space is used here: READY documents embedded in another
+// one are shown as needing reindexing. The worker does the embedding.
+const embeddingSpace = setUpEmbeddingProvider(env, logger)?.spaceId;
 const queue = new PgBossJobQueue({ connectionString: env.DATABASE_URL, logger, role: "api" });
 const stopQueueStart = startQueueInBackground(queue, logger);
-const server = createServer(createApp({ env, logger, db, storage, queue }));
+const server = createServer(createApp({ env, logger, db, storage, queue, embeddingSpace }));
 const stopTokenCleanup = startTokenCleanup({ db, logger });
 
 server.on("error", (error) => {

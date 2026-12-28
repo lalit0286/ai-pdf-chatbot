@@ -7,7 +7,8 @@
 //   compact and IDs sort roughly by creation time.
 // - Timestamps are timestamptz with millisecond precision.
 // - Embeddings are NOT stored here. They live behind the vector-store
-//   interface (Phase 7), keyed by document and chunk IDs.
+//   interface (Phase 7), keyed by chunk ID and embedding space. This database
+//   records which embedding space each document was indexed in.
 
 generator client {
   provider               = "prisma-client"
@@ -27,10 +28,11 @@ enum DocumentStatus {
   PENDING
   /// A worker is extracting and chunking the text.
   PROCESSING
-  /// Text extracted and chunked. Not searchable yet: embeddings and vector
-  /// search arrive in Phases 6 and 7.
+  /// Text extracted and chunked, its embedding job queued.
   EXTRACTED
-  /// Searchable (from Phase 7).
+  /// A worker is embedding the chunks and storing the vectors.
+  EMBEDDING
+  /// Every chunk has a vector in the vector store, in embeddingSpace.
   READY
   /// Processing stopped; see Document.processingError.
   FAILED
@@ -92,6 +94,18 @@ model Document {
   /// lengthUnit, version }), so chunks made with other settings or an older
   /// chunker can be found and redone.
   chunkingSettings    Json?          @map("chunking_settings")
+  /// Embedding runs started (Phase 7). Caps a run that keeps dying; reset by
+  /// a manual retry and by a reindex.
+  embeddingAttempts   Int            @default(0) @map("embedding_attempts")
+  /// When the current or last embedding run started.
+  embeddingStartedAt  DateTime?      @map("embedding_started_at") @db.Timestamptz(3)
+  /// The embedding space (model, dimensions, input format) of the stored
+  /// vectors, set when the document becomes READY. A different configured
+  /// space means the document needs reindexing; it is never searched with
+  /// the wrong model.
+  embeddingSpace      String?        @map("embedding_space")
+  /// When every vector was stored.
+  embeddedAt          DateTime?      @map("embedded_at") @db.Timestamptz(3)
   createdAt           DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt           DateTime       @updatedAt @map("updated_at") @db.Timestamptz(3)
 

@@ -10,6 +10,7 @@ import {
   resolveEmbeddingConfig,
   type EmbeddingConfig,
 } from "../integrations/embeddings/config";
+import { vectorStoreEnvShape, vectorStoreIssues } from "../integrations/vector-store/config";
 
 /**
  * RFC 7518 requires HS256 keys of at least 256 bits: 32 bytes. Length cannot
@@ -127,6 +128,9 @@ const envSchema = z.object({
   // Embeddings (Phase 6). All optional until EMBEDDING_PROVIDER is set; then
   // only what that provider needs is required. See integrations/embeddings/config.ts.
   ...embeddingEnvShape,
+
+  // Vector store (Phase 7). See integrations/vector-store/config.ts.
+  ...vectorStoreEnvShape,
 });
 
 const checkedEnvSchema = envSchema.superRefine((env, ctx) => {
@@ -154,7 +158,10 @@ const checkedEnvSchema = envSchema.superRefine((env, ctx) => {
       message: "must be at least UPLOAD_MAX_BYTES",
     });
   }
-  for (const { path, message } of resolveEmbeddingConfig(env).issues) {
+  for (const { path, message } of [
+    ...resolveEmbeddingConfig(env).issues,
+    ...vectorStoreIssues(env),
+  ]) {
     ctx.addIssue({ code: "custom", path: [path], message });
   }
   if (env.ACCESS_TOKEN_TTL_SECONDS >= env.REFRESH_TOKEN_TTL_DAYS * 86_400) {

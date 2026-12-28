@@ -1,7 +1,7 @@
 import type { TransactionClient } from "@pdf-chat/database";
 
-/** The work a job asks for. */
-export interface ProcessDocumentJob {
+/** The work a job asks for: every job is about one document. */
+export interface DocumentJob {
   documentId: string;
 }
 
@@ -22,10 +22,7 @@ export const isLastAttempt = (attempt: JobAttempt) => attempt.retryCount >= atte
  * is retried with backoff. Any other completion, including a permanent
  * failure the handler has recorded itself, ends the job.
  */
-export type ProcessDocumentHandler = (
-  job: ProcessDocumentJob,
-  attempt: JobAttempt,
-) => Promise<void>;
+export type DocumentJobHandler = (job: DocumentJob, attempt: JobAttempt) => Promise<void>;
 
 /**
  * The background queue, independent of the library behind it. Document code
@@ -42,9 +39,25 @@ export interface JobQueue {
    * time per document), which makes repeated calls harmless.
    */
   enqueueProcessing(documentId: string, tx?: TransactionClient): Promise<boolean>;
+  /** Queues embedding of an EXTRACTED document's chunks (Phase 7). Same rules. */
+  enqueueEmbedding(documentId: string, tx?: TransactionClient): Promise<boolean>;
+  /**
+   * Queues removal of a deleted document's vectors (Phase 7). Written in the
+   * delete's transaction, so the document disappears for the user at once
+   * and the vectors follow even if the vector store is down right now.
+   */
+  enqueueVectorCleanup(documentId: string, tx?: TransactionClient): Promise<boolean>;
   /** Worker processes only: runs `handler` for each job, `concurrency` at a time. */
-  workProcessing(handler: ProcessDocumentHandler, options: { concurrency: number }): Promise<void>;
+  workProcessing(handler: DocumentJobHandler, options: { concurrency: number }): Promise<void>;
+  workEmbedding(handler: DocumentJobHandler, options: { concurrency: number }): Promise<void>;
+  workVectorCleanup(handler: DocumentJobHandler, options: { concurrency: number }): Promise<void>;
 }
+
+/** What the API needs from the queue: it only enqueues. */
+export type JobEnqueuer = Pick<
+  JobQueue,
+  "enqueueProcessing" | "enqueueEmbedding" | "enqueueVectorCleanup"
+>;
 
 /** Enqueue was called before the queue could start (the database was down at startup). */
 export class QueueNotReadyError extends Error {

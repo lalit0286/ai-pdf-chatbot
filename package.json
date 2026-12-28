@@ -33,7 +33,10 @@
     "storage:cleanup": "pnpm --filter @pdf-chat/api storage:cleanup",
     "chunk:pdf": "pnpm --filter @pdf-chat/api chunk:pdf",
     "embed:compare": "pnpm --filter @pdf-chat/api embed:compare",
-    "embed:search": "pnpm --filter @pdf-chat/api embed:search"
+    "embed:search": "pnpm --filter @pdf-chat/api embed:search",
+    "vectors:search": "pnpm --filter @pdf-chat/api vectors:search",
+    "vectors:reindex": "pnpm --filter @pdf-chat/api vectors:reindex",
+    "vectors:check": "pnpm --filter @pdf-chat/api vectors:check"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

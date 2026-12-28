@@ -19,7 +19,12 @@ import {
   type ExtractionLimits,
   type PdfExtractor,
 } from "../extraction/pdf-extractor";
-import { isLastAttempt, type JobAttempt, type ProcessDocumentHandler } from "../jobs/job-queue";
+import {
+  isLastAttempt,
+  type DocumentJobHandler,
+  type JobAttempt,
+  type JobQueue,
+} from "../jobs/job-queue";
 import { StorageNotFoundError, type FileStorage } from "../storage/file-storage";
 import {
   EXTRACTION_FAILURE_MESSAGES,
@@ -43,13 +48,16 @@ export interface DocumentProcessorDeps {
   logger: Logger;
   limits: ExtractionLimits;
   chunking: ChunkingOptions;
+  /** Queues the embedding of the saved chunks, in the same transaction (Phase 7). */
+  queue: Pick<JobQueue, "enqueueEmbedding">;
 }
 
 /**
  * One job: PDF file -> pages of text -> cleaned text -> chunks -> database.
  *
  * Outcomes:
- * - success: chunks saved and status EXTRACTED, in one transaction;
+ * - success: chunks saved, status EXTRACTED and the embedding job queued, in
+ *   one transaction;
  * - permanent failure (bad file, scanned, missing file): status FAILED with a
  *   readable message, and the job completes, so it is not retried;
  * - temporary fault (database or disk trouble, worker shutting down): the
@@ -59,8 +67,8 @@ export interface DocumentProcessorDeps {
  *
  * Logs carry ids, counts and reasons, never document text.
  */
-export function createDocumentProcessor(deps: DocumentProcessorDeps): ProcessDocumentHandler {
-  const { db, storage, extractor, limits, chunking } = deps;
+export function createDocumentProcessor(deps: DocumentProcessorDeps): DocumentJobHandler {
+  const { db, storage, extractor, limits, chunking, queue } = deps;
   const settings = chunkingRecord(chunking);
 
   return async ({ documentId }, attempt) => {
@@ -96,19 +104,26 @@ export function createDocumentProcessor(deps: DocumentProcessorDeps): ProcessDoc
       }
 
       const chunks = chunkPages(pages, chunking);
-      const result = await saveExtraction(db, documentId, {
-        pageCount: pdf.pageCount,
-        chunkingSettings: { ...settings },
-        chunks: chunks.map((chunk) => ({
-          chunkIndex: chunk.index,
-          pageNumber: chunk.pageNumber,
-          content: chunk.text,
-          startOffset: chunk.start,
-          endOffset: chunk.end,
-          length: chunk.length,
-          overlap: chunk.overlap,
-        })),
-      });
+      const result = await saveExtraction(
+        db,
+        documentId,
+        {
+          pageCount: pdf.pageCount,
+          chunkingSettings: { ...settings },
+          chunks: chunks.map((chunk) => ({
+            chunkIndex: chunk.index,
+            pageNumber: chunk.pageNumber,
+            content: chunk.text,
+            startOffset: chunk.start,
+            endOffset: chunk.end,
+            length: chunk.length,
+            overlap: chunk.overlap,
+          })),
+        },
+        async (tx) => {
+          await queue.enqueueEmbedding(documentId, tx);
+        },
+      );
       log.info(
         {
           result,

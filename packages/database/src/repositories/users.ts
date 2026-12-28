@@ -35,6 +35,11 @@ export function findUserById(db: DatabaseClient, userId: string): Promise<Public
   return db.user.findUnique({ where: { id: userId }, select: publicFields });
 }
 
+/** For operator commands that name a user by email. Normalizes the email itself. */
+export function findUserByEmail(db: DatabaseClient, email: string): Promise<PublicUser | null> {
+  return db.user.findUnique({ where: { email: email.trim().toLowerCase() }, select: publicFields });
+}
+
 /** The only function that returns a password hash: for verifying a login. */
 export function findUserCredentials(
   db: DatabaseClient,

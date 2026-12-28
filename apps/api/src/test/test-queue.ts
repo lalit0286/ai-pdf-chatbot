@@ -1,7 +1,7 @@
 import type { DatabaseClient } from "@pdf-chat/database";
 import { pino } from "pino";
-import type { JobQueue } from "../jobs/job-queue";
-import { PgBossJobQueue, PROCESS_DOCUMENT_QUEUE } from "../jobs/pg-boss-queue";
+import type { JobEnqueuer } from "../jobs/job-queue";
+import { ALL_QUEUES, PgBossJobQueue, PROCESS_DOCUMENT_QUEUE } from "../jobs/pg-boss-queue";
 
 /**
  * Short timings for recovery tests: a dead worker's job is retried about 11 s
@@ -31,21 +31,28 @@ export interface QueuedJob {
   retryCount: number;
 }
 
-/** The processing jobs in the queue, oldest first. */
-export async function queuedJobs(db: DatabaseClient): Promise<QueuedJob[]> {
+/** The jobs of one queue (processing by default), oldest first. */
+export async function queuedJobs(
+  db: DatabaseClient,
+  queue: string = PROCESS_DOCUMENT_QUEUE,
+): Promise<QueuedJob[]> {
   return db.$queryRawUnsafe<QueuedJob[]>(
     `SELECT state::text AS state, data->>'documentId' AS "documentId", retry_count AS "retryCount"
        FROM pgboss.job WHERE name = $1 ORDER BY created_on, id`,
-    PROCESS_DOCUMENT_QUEUE,
+    queue,
   );
 }
 
-/** Deletes every job, so each test starts with an empty queue. */
+/** Deletes every job of every queue, so each test starts with an empty queue. */
 export async function clearJobs(db: DatabaseClient): Promise<void> {
-  await db.$executeRawUnsafe(`DELETE FROM pgboss.job WHERE name = $1`, PROCESS_DOCUMENT_QUEUE);
+  await db.$executeRawUnsafe(`DELETE FROM pgboss.job WHERE name = ANY($1::text[])`, ALL_QUEUES);
 }
 
+const noQueue = () => Promise.reject(new Error("this test app has no job queue"));
+
 /** For apps whose tests never upload: fails loudly if a job is ever queued. */
-export const unusedQueue: Pick<JobQueue, "enqueueProcessing"> = {
-  enqueueProcessing: () => Promise.reject(new Error("this test app has no job queue")),
+export const unusedQueue: JobEnqueuer = {
+  enqueueProcessing: noQueue,
+  enqueueEmbedding: noQueue,
+  enqueueVectorCleanup: noQueue,
 };

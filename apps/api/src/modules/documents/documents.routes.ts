@@ -12,12 +12,7 @@ import { currentUserId, requireAuth } from "../../middleware/require-auth";
 import type { AccessTokens } from "../auth/access-tokens";
 import { StorageNotFoundError, type ByteRange, type FileStorage } from "../../storage/file-storage";
 import { AppError } from "../../utils/app-error";
-import {
-  newStorageKey,
-  quotaExceeded,
-  toDocumentDto,
-  type DocumentsService,
-} from "./documents.service";
+import { newStorageKey, quotaExceeded, type DocumentsService } from "./documents.service";
 import { receivePdfUpload } from "./receive-upload";
 
 /** Room for multipart boundaries and part headers around the file itself. */
@@ -117,7 +112,7 @@ export function documentsRouter({
 
   router.get("/:id", async (req, res) => {
     const document = await documents.find(currentUserId(req), req.params.id);
-    const body: DocumentResponse = { document: toDocumentDto(document) };
+    const body: DocumentResponse = { document: documents.toDto(document) };
     res.json(body);
   });
 
