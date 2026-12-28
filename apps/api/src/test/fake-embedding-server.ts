@@ -126,6 +126,22 @@ export const openAIOk =
     };
   };
 
+/** A correct Ollama /api/embed answer (vectors not normalized, to prove the client does it). */
+export const ollamaOk =
+  (dimensions: number): Handler =>
+  ({ body }) => {
+    const texts = textsOf(body);
+    return {
+      body: {
+        model: "m",
+        embeddings: texts.map((text) => fakeVector(text, dimensions)),
+        total_duration: 1000,
+        load_duration: 10,
+        prompt_eval_count: texts.length * 5,
+      },
+    };
+  };
+
 /** The texts a recorded request carried, in order. */
 export const requestTexts = (request: RecordedRequest) => textsOf(request.body);
 

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 /**
  * The embedding models this app knows, with the limits and input formatting
  * from each one's official documentation (checked 2026-12-27; links below).
@@ -23,10 +25,21 @@ export interface InputFormat {
   taskType?: Record<InputKind, string>;
 }
 
-const prefixed = (id: string, prefixes: Record<InputKind, string>): InputFormat => ({
-  id,
+/**
+ * A format that adds a prefix (an instruction) before the text. Its id ends
+ * with a fingerprint of the exact prefixes, so editing an instruction gives a
+ * new embedding space: vectors made with the old wording are reindexed, never
+ * compared with queries made with the new one.
+ */
+const prefixed = (name: string, prefixes: Record<InputKind, string>): InputFormat => ({
+  id: `${name}~${fingerprint(prefixes)}`,
   format: (text, kind) => `${prefixes[kind]}${text}`,
 });
+
+function fingerprint(prefixes: Record<InputKind, string>): string {
+  const canonical = JSON.stringify({ document: prefixes.document, query: prefixes.query });
+  return createHash("sha256").update(canonical).digest("hex").slice(0, 12);
+}
 
 export const INPUT_FORMATS = {
   /** No preparation (OpenAI's models, BGE-M3). */
@@ -50,7 +63,12 @@ export const INPUT_FORMATS = {
     query: "search_query: ",
     document: "search_document: ",
   }),
-  /** Qwen3-Embedding: an instruction for queries only. */
+  /**
+   * Qwen3-Embedding: "Instruct: {task_description}\nQuery:{query}" for
+   * queries only ("No need to add instruction for retrieval documents"),
+   * with the model card's own retrieval task. From
+   * https://huggingface.co/Qwen/Qwen3-Embedding-0.6B (checked 2026-12-28).
+   */
   qwen3Instruct: prefixed("qwen3-instruct-v1", {
     query:
       "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:",
@@ -180,6 +198,74 @@ export const OPENAI_COMPATIBLE_MODELS: Record<string, ModelSpec> = {
     docs: "https://ollama.com/library/qwen3-embedding",
   },
 };
+
+/**
+ * Ollama's own API (POST /api/embed), on this computer. Keyed by the exact
+ * model tag. `maxInputTokens` is the model's own context length; the context
+ * actually requested per call is EMBEDDING_CONTEXT_LENGTH (num_ctx), which
+ * becomes the input limit.
+ */
+export const OLLAMA_MODELS: Record<string, ModelSpec> = {
+  // Qwen3-Embedding 0.6B: "Embedding Dimension: Up to 1024, supports
+  // user-defined output dimensions ranging from 32 to 1024"; "Context
+  // Length: 32k" (Hugging Face model card). Ollama: 639MB, 32K context.
+  "qwen3-embedding:0.6b": {
+    nativeDimensions: 1024,
+    defaultDimensions: 1024,
+    dimensionRange: { min: 32, max: 1024 },
+    maxInputTokens: 32_768,
+    maxBatchSize: 32,
+    maxBatchTokens: 32_768,
+    inputFormat: INPUT_FORMATS.qwen3Instruct,
+    docs: "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B",
+  },
+  ...aliases(["embeddinggemma", "embeddinggemma:latest", "embeddinggemma:300m"], {
+    nativeDimensions: 768,
+    defaultDimensions: 768,
+    dimensionRange: { min: 128, max: 768 },
+    maxInputTokens: 2048,
+    maxBatchSize: 32,
+    maxBatchTokens: 2048,
+    inputFormat: INPUT_FORMATS.geminiTaskPrefix,
+    docs: "https://ollama.com/library/embeddinggemma",
+  }),
+  ...aliases(["nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5"], {
+    nativeDimensions: 768,
+    defaultDimensions: 768,
+    maxInputTokens: 2048,
+    maxBatchSize: 32,
+    maxBatchTokens: 2048,
+    inputFormat: INPUT_FORMATS.nomicSearchPrefix,
+    docs: "https://ollama.com/library/nomic-embed-text",
+  }),
+  ...aliases(["bge-m3", "bge-m3:latest", "bge-m3:567m"], {
+    nativeDimensions: 1024,
+    defaultDimensions: 1024,
+    maxInputTokens: 8192,
+    maxBatchSize: 32,
+    maxBatchTokens: 8192,
+    inputFormat: INPUT_FORMATS.none,
+    docs: "https://ollama.com/library/bge-m3",
+  }),
+};
+
+export const DEFAULT_OLLAMA_MODEL = "qwen3-embedding:0.6b";
+export const OLLAMA_BASE_URL = "http://localhost:11434";
+/** Tokens of context requested per call (num_ctx) unless EMBEDDING_CONTEXT_LENGTH says otherwise. */
+export const DEFAULT_OLLAMA_CONTEXT = 8192;
+/**
+ * Local defaults: one request at a time and small batches (a laptop, not a
+ * service), and a long timeout, because the first request also loads the
+ * model into memory.
+ */
+export const OLLAMA_CLIENT_DEFAULTS = { batchSize: 8, concurrency: 1, timeoutMs: 180_000 };
+export const HOSTED_CLIENT_DEFAULTS = { batchSize: 100, concurrency: 2, timeoutMs: 30_000 };
+
+/**
+ * Ollama "cloud" models run on ollama.com, not here: tags such as
+ * `gemma4:cloud` (or a `-cloud` suffix). Refused, so no text leaves this computer.
+ */
+export const isOllamaCloudModel = (model: string) => /(?:^|[:-])cloud$/i.test(model.trim());
 
 export const DEFAULT_OPENAI_MODEL = "text-embedding-3-small";
 export const OPENAI_BASE_URL = "https://api.openai.com/v1";

@@ -1,9 +1,10 @@
 import { pino } from "pino";
-import { geminiOk, openAIOk, startFakeServer } from "../../test/fake-embedding-server";
+import { geminiOk, ollamaOk, openAIOk, startFakeServer } from "../../test/fake-embedding-server";
 import { INPUT_FORMATS } from "./catalog";
 import { createEmbeddingClient } from "./embedding-client";
 import { createFakeTransport } from "./fake";
 import { createGeminiTransport } from "./gemini";
+import { createOllamaTransport } from "./ollama";
 import { createOpenAICompatibleTransport } from "./openai-compatible";
 import { describeProviderContract } from "./provider-contract";
 import type { EmbeddingTransport } from "./transport";
@@ -74,3 +75,26 @@ describeProviderContract("openai-compatible adapter, against a local fake server
     close: () => server.close(),
   };
 });
+
+describeProviderContract(
+  "ollama adapter (native /api/embed), against a local fake server",
+  async () => {
+    const server = await startFakeServer(ollamaOk(32));
+    const transport = createOllamaTransport({
+      baseUrl: server.url,
+      model: "qwen3-embedding:0.6b",
+      dimensions: 32,
+      sendDimensions: true,
+      contextLength: 8192,
+      maxInputTokens: 8192,
+      maxBatchSize: 8,
+      maxBatchTokens: 8192,
+      inputFormat: INPUT_FORMATS.qwen3Instruct,
+    });
+    return {
+      provider: createEmbeddingClient(transport, settings, { logger }),
+      requestCount: () => server.requests.length,
+      close: () => server.close(),
+    };
+  },
+);

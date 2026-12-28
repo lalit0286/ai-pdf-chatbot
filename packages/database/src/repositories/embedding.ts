@@ -166,6 +166,27 @@ export async function findDocumentsToEmbed(
   return rows.map((row) => row.id);
 }
 
+/**
+ * READY documents embedded in another space than `embeddingSpace` (another
+ * model, dimensions or instruction): they need reindexing.
+ */
+export async function findDocumentsInOtherSpace(
+  db: DatabaseClient,
+  embeddingSpace: string,
+  limit: number,
+): Promise<string[]> {
+  const rows = await db.document.findMany({
+    where: {
+      status: "READY",
+      OR: [{ embeddingSpace: null }, { embeddingSpace: { not: embeddingSpace } }],
+    },
+    orderBy: { createdAt: "asc" },
+    take: limit,
+    select: { id: true },
+  });
+  return rows.map((row) => row.id);
+}
+
 // --- reindex and consistency check -------------------------------------------
 
 export interface IndexedDocument {

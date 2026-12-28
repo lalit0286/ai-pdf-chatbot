@@ -14,6 +14,7 @@
  * | invalid_request    | no        | the provider refused the request (bad model, empty...) |
  * | input_too_long     | no        | a text exceeds the model's input limit                 |
  * | invalid_response   | no        | wrong count, dimensions, order or non-finite numbers   |
+ * | model_not_found    | no        | the server has no such model (e.g. not pulled locally) |
  *
  * "Temporary" means a later attempt can succeed with the same input. The
  * client retries only rate_limited and server_error itself; the job system
@@ -31,7 +32,9 @@ export type EmbeddingErrorKind =
   | "authentication"
   | "invalid_request"
   | "input_too_long"
-  | "invalid_response";
+  | "invalid_response"
+  /** The server has no such model (a local server where it was never downloaded). */
+  | "model_not_found";
 
 const TEMPORARY: ReadonlySet<EmbeddingErrorKind> = new Set([
   "rate_limited",

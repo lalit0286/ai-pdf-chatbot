@@ -27,19 +27,112 @@ function config(vars: Record<string, string>, nodeEnv = "development"): Embeddin
 }
 
 describe("embedding configuration", () => {
-  it("is optional in Phase 6: no provider, no requirements", () => {
-    expect(resolve({})).toEqual({ config: undefined, issues: [] });
+  it("defaults to Ollama on this computer with qwen3-embedding:0.6b, no key needed", () => {
+    expect(config({})).toMatchObject({
+      provider: "ollama",
+      model: "qwen3-embedding:0.6b",
+      dimensions: 1024,
+      baseUrl: "http://localhost:11434",
+      apiKey: undefined,
+      contextLength: 8192,
+      maxInputTokens: 8192,
+      client: { batchSize: 8, concurrency: 1, timeoutMs: 180_000, maxRetries: 4 },
+    });
     expect(() => loadEnv(REQUIRED)).not.toThrow();
   });
 
   it("treats empty values as unset", () => {
     expect(resolve({ EMBEDDING_PROVIDER: "", EMBEDDING_MODEL: "" }).issues).toEqual([]);
+    expect(config({ EMBEDDING_PROVIDER: "" }).provider).toBe("ollama");
   });
 
-  it("asks for a provider when other embedding variables are set", () => {
-    expect(resolve({ EMBEDDING_MODEL: "x" }).issues).toEqual([
+  it("can be turned off with none", () => {
+    expect(resolve({ EMBEDDING_PROVIDER: "none" })).toEqual({ config: undefined, issues: [] });
+    expect(resolve({ EMBEDDING_PROVIDER: "none", EMBEDDING_MODEL: "x" }).issues).toEqual([
       { path: "EMBEDDING_PROVIDER", message: expect.stringMatching(/EMBEDDING_MODEL/) as unknown },
     ]);
+  });
+
+  describe("ollama", () => {
+    const paths = (vars: Record<string, string>) =>
+      resolve({ EMBEDDING_PROVIDER: "ollama", ...vars }).issues.map((i) => i.path);
+
+    it("applies Qwen3's instruction to questions only, and names it in the embedding space", () => {
+      const { inputFormat } = config({});
+      expect(inputFormat.format("How long is the warranty?", "query")).toBe(
+        "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:How long is the warranty?",
+      );
+      expect(inputFormat.format("The warranty lasts two years.", "document")).toBe(
+        "The warranty lasts two years.",
+      );
+      const provider = createEmbeddingProvider(config({}), {
+        logger: pino({ level: "silent" }),
+        nodeEnv: "development",
+      });
+      expect(provider.spaceId).toMatch(
+        /provider=ollama\/endpoint=localhost%3A11434\/model=qwen3-embedding%3A0\.6b\/dimensions=1024\/input=qwen3-instruct-v1~[0-9a-f]{12}\//,
+      );
+    });
+
+    it("gives localhost and 127.0.0.1 the same embedding space", () => {
+      const space = (url: string) =>
+        createEmbeddingProvider(config({ EMBEDDING_BASE_URL: url }), {
+          logger: pino({ level: "silent" }),
+          nodeEnv: "development",
+        }).spaceId;
+      expect(space("http://127.0.0.1:11434")).toBe(space("http://localhost:11434"));
+    });
+
+    it("keeps every text on this computer: local server only, no key, no cloud models", () => {
+      expect(paths({ EMBEDDING_BASE_URL: "http://192.168.1.20:11434" })).toEqual([
+        "EMBEDDING_BASE_URL",
+      ]);
+      expect(paths({ EMBEDDING_BASE_URL: "https://ollama.com" })).toContain("EMBEDDING_BASE_URL");
+      expect(paths({ EMBEDDING_API_KEY: KEY })).toEqual(["EMBEDDING_API_KEY"]);
+      for (const model of ["gpt-oss:120b-cloud", "gemma4:cloud", "qwen3-coder:480b-cloud"]) {
+        expect(paths({ EMBEDDING_MODEL: model })).toEqual(["EMBEDDING_MODEL"]);
+      }
+    });
+
+    it("wants the server itself, not its OpenAI-compatible /v1 address", () => {
+      expect(paths({ EMBEDDING_BASE_URL: "http://localhost:11434/v1" })).toEqual([
+        "EMBEDDING_BASE_URL",
+      ]);
+    });
+
+    it("sets the context length, up to the model's 32K", () => {
+      expect(config({ EMBEDDING_CONTEXT_LENGTH: "16384" })).toMatchObject({
+        contextLength: 16384,
+        maxInputTokens: 16384,
+        maxBatchTokens: 16384,
+      });
+      expect(paths({ EMBEDDING_CONTEXT_LENGTH: "65536" })).toEqual(["EMBEDDING_CONTEXT_LENGTH"]);
+      expect(
+        resolve({
+          EMBEDDING_PROVIDER: "gemini",
+          EMBEDDING_API_KEY: KEY,
+          EMBEDDING_CONTEXT_LENGTH: "4096",
+        }).issues.map((i) => i.path),
+      ).toEqual(["EMBEDDING_CONTEXT_LENGTH"]);
+    });
+
+    it("refuses a CHUNK_SIZE the context cannot hold, saying what would fit", () => {
+      expect(() =>
+        loadEnv({ ...REQUIRED, EMBEDDING_CONTEXT_LENGTH: "1024", CHUNK_SIZE: "2000" }),
+      ).toThrow(
+        /EMBEDDING_CONTEXT_LENGTH: 1024 tokens is too small for CHUNK_SIZE=2000[\s\S]*Set EMBEDDING_CONTEXT_LENGTH to 3072/,
+      );
+      expect(() => loadEnv({ ...REQUIRED, CHUNK_SIZE: "4000" })).not.toThrow();
+    });
+
+    it("shortens vectors only when asked", () => {
+      expect(config({})).toMatchObject({ sendDimensions: false });
+      expect(config({ EMBEDDING_DIMENSIONS: "256" })).toMatchObject({
+        dimensions: 256,
+        sendDimensions: true,
+      });
+      expect(paths({ EMBEDDING_DIMENSIONS: "2048" })).toEqual(["EMBEDDING_DIMENSIONS"]);
+    });
   });
 
   describe("gemini", () => {
@@ -130,7 +223,9 @@ describe("embedding configuration", () => {
         apiKey: undefined,
         dimensions: 768,
         maxInputTokens: 2048,
-        inputFormat: { id: "gemini-task-prefix-v1" },
+        inputFormat: {
+          id: expect.stringMatching(/^gemini-task-prefix-v1~[0-9a-f]{12}$/) as unknown,
+        },
         knownModel: true,
       });
     });
@@ -252,8 +347,9 @@ describe("embedding configuration", () => {
       ).toBe("gemini-embedding-2");
     });
 
-    it("explains how to choose a provider when none is set", () => {
-      expect(() => loadEmbeddingConfig({})).toThrow(/EMBEDDING_PROVIDER: is not set[\s\S]*README/);
+    it("uses Ollama when nothing is set, and refuses none", () => {
+      expect(loadEmbeddingConfig({}).provider).toBe("ollama");
+      expect(() => loadEmbeddingConfig({ EMBEDDING_PROVIDER: "none" })).toThrow(/need a provider/);
     });
 
     it("refuses the fake outside tests", () => {

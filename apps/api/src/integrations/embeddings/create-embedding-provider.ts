@@ -4,6 +4,7 @@ import type { EmbeddingConfig } from "./config";
 import { createEmbeddingClient, type EmbeddingClientDeps } from "./embedding-client";
 import { createFakeTransport } from "./fake";
 import { createGeminiTransport } from "./gemini";
+import { createOllamaTransport } from "./ollama";
 import { createOpenAICompatibleTransport } from "./openai-compatible";
 import type { EmbeddingTransport } from "./transport";
 
@@ -24,6 +25,19 @@ export function createEmbeddingProvider(
 
 function transportFor(config: EmbeddingConfig, nodeEnv: string): EmbeddingTransport {
   switch (config.provider) {
+    case "ollama":
+      if (config.contextLength === undefined) throw new Error("Ollama needs a context length");
+      return createOllamaTransport({
+        baseUrl: config.baseUrl,
+        model: config.model,
+        dimensions: config.dimensions,
+        sendDimensions: config.sendDimensions,
+        contextLength: config.contextLength,
+        maxInputTokens: config.maxInputTokens,
+        maxBatchSize: config.maxBatchSize,
+        maxBatchTokens: config.maxBatchTokens,
+        inputFormat: config.inputFormat,
+      });
     case "gemini":
       if (!config.apiKey) throw new Error("Gemini needs EMBEDDING_API_KEY");
       return createGeminiTransport({

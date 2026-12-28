@@ -6,6 +6,7 @@ import {
 } from "@pdf-chat/ai-core";
 import { z } from "zod";
 import {
+  chunkSizeIssue,
   embeddingEnvShape,
   resolveEmbeddingConfig,
   type EmbeddingConfig,
@@ -158,8 +159,11 @@ const checkedEnvSchema = envSchema.superRefine((env, ctx) => {
       message: "must be at least UPLOAD_MAX_BYTES",
     });
   }
+  const embedding = resolveEmbeddingConfig(env);
+  const chunkFit = chunkSizeIssue(embedding.config, env.CHUNK_SIZE);
   for (const { path, message } of [
-    ...resolveEmbeddingConfig(env).issues,
+    ...embedding.issues,
+    ...(chunkFit ? [chunkFit] : []),
     ...vectorStoreIssues(env),
   ]) {
     ctx.addIssue({ code: "custom", path: [path], message });

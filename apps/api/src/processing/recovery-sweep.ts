@@ -1,6 +1,8 @@
 import {
+  findDocumentsInOtherSpace,
   findDocumentsToEmbed,
   findUnfinishedDocuments,
+  queueForEmbedding,
   type DatabaseClient,
 } from "@pdf-chat/database";
 import type { Logger } from "pino";
@@ -40,7 +42,10 @@ export const RECOVERY_SWEEP: RecoverySweepOptions = {
  * - EXTRACTED with no job: extracted before Phase 7, or while no provider
  *   was configured;
  * - EMBEDDING with no progress for a while: its worker died, or a slow free
- *   tier used up one job's retries while still making progress.
+ *   tier used up one job's retries while still making progress;
+ * - READY in another embedding space than the worker's (`embeddingSpace`):
+ *   the model, its dimensions or its instruction changed. They are sent back
+ *   to EXTRACTED and embedded again, never searched with the wrong model.
  *
  * Safe to run at any time, from any number of workers: the queue holds at
  * most one live job per document and drops the rest. Returns the number of
@@ -51,7 +56,7 @@ export async function sweepUnfinishedDocuments(
   queue: JobQueue,
   options: RecoverySweepOptions = RECOVERY_SWEEP,
   now = new Date(),
-  { embed = false }: { embed?: boolean } = {},
+  { embed = false, embeddingSpace }: { embed?: boolean; embeddingSpace?: string } = {},
 ): Promise<number> {
   const ids = await findUnfinishedDocuments(db, {
     olderThan: new Date(now.getTime() - options.pendingForMs),
@@ -71,6 +76,13 @@ export async function sweepUnfinishedDocuments(
   for (const id of toEmbed) {
     if (await queue.enqueueEmbedding(id)) queued += 1;
   }
+  if (embeddingSpace === undefined) return queued;
+  for (const id of await findDocumentsInOtherSpace(db, embeddingSpace, options.batchSize)) {
+    const result = await queueForEmbedding(db, id, async (tx) => {
+      await queue.enqueueEmbedding(id, tx);
+    });
+    if (result === "queued") queued += 1;
+  }
   return queued;
 }
 
@@ -81,6 +93,7 @@ export function startRecoverySweep({
   logger,
   intervalMs,
   embed = false,
+  embeddingSpace,
 }: {
   db: DatabaseClient;
   queue: JobQueue;
@@ -88,6 +101,8 @@ export function startRecoverySweep({
   intervalMs: number;
   /** Also queue documents waiting for embedding (the worker has a provider). */
   embed?: boolean;
+  /** The worker's embedding space: READY documents in another one are reindexed. */
+  embeddingSpace?: string | undefined;
 }): () => void {
   let running = false;
   const sweep = async () => {
@@ -96,6 +111,7 @@ export function startRecoverySweep({
     try {
       const queued = await sweepUnfinishedDocuments(db, queue, RECOVERY_SWEEP, new Date(), {
         embed,
+        ...(embeddingSpace !== undefined && { embeddingSpace }),
       });
       if (queued > 0) logger.info({ queued }, "recovery sweep queued documents");
     } catch (error) {

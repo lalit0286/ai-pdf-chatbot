@@ -75,8 +75,13 @@ const logger = () => pino({ level: "trace" }, { write: (line: string) => void lo
  */
 function scripted(
   before: (call: number, texts: readonly string[]) => void | Promise<void> = () => {},
+  { as = "fake", model }: { as?: string; model?: string } = {},
 ) {
-  const fake = createFakeTransport({ dimensions: DIMENSIONS });
+  const fake = {
+    ...createFakeTransport({ dimensions: DIMENSIONS }),
+    provider: as,
+    ...(model && { model }),
+  };
   const sent: string[] = [];
   let calls = 0;
   const transport: EmbeddingTransport = {
@@ -488,6 +493,83 @@ describe("the recovery sweep", () => {
 });
 
 // --- the whole pipeline -------------------------------------------------------
+
+describe("with Ollama on this computer", () => {
+  const OLLAMA = { as: "ollama", model: "qwen3-embedding:0.6b" };
+
+  it("fails with the exact pull command when the model is not downloaded", async () => {
+    const { provider } = scripted(() => {
+      throw new EmbeddingError("model_not_found", "no such model");
+    }, OLLAMA);
+    const id = await extractedDocument(2);
+    await embedder(provider, new MemoryVectorStore())({ documentId: id }, attempt());
+    expect(await documentRow(id)).toMatchObject({
+      status: "FAILED",
+      processingError: expect.stringContaining('"ollama pull qwen3-embedding:0.6b"') as unknown,
+    });
+    expect(await chunkIdsOf(id)).toHaveLength(2);
+  });
+
+  it("waits and retries while Ollama is not running, then says to start it", async () => {
+    const down = () => {
+      throw new EmbeddingError("network", "Ollama is not running at localhost:11434");
+    };
+    const id = await extractedDocument(2);
+    await expect(
+      embedder(scripted(down, OLLAMA).provider, new MemoryVectorStore())(
+        { documentId: id },
+        attempt(),
+      ),
+    ).rejects.toThrow(/embedding\/network/);
+    expect((await documentRow(id)).status).toBe("EMBEDDING");
+    await embedder(scripted(down, OLLAMA).provider, new MemoryVectorStore())(
+      { documentId: id },
+      attempt(10, 10),
+    );
+    expect(await documentRow(id)).toMatchObject({
+      status: "FAILED",
+      processingError: EMBEDDING_FAILURE_MESSAGES.ollamaUnavailable,
+    });
+  });
+
+  it("re-embeds documents that were embedded with another model, automatically", async () => {
+    const store = new MemoryVectorStore();
+    const before = scripted(undefined, { as: "openai-compatible", model: "other-model" });
+    const id = await extractedDocument(3);
+    await embedder(before.provider, store)({ documentId: id }, attempt());
+    expect((await documentRow(id)).embeddingSpace).toBe(before.provider.spaceId);
+
+    // The configured model changes: the sweep sends the document back.
+    const now = scripted(undefined, OLLAMA);
+    expect(now.provider.spaceId).not.toBe(before.provider.spaceId);
+    const queued = await sweepUnfinishedDocuments(db, queue, RECOVERY_SWEEP, new Date(), {
+      embed: true,
+      embeddingSpace: now.provider.spaceId,
+    });
+    expect(queued).toBe(1);
+    expect((await documentRow(id)).status).toBe("EXTRACTED");
+    expect((await queuedJobs(db, EMBED_DOCUMENT_QUEUE)).map((job) => job.documentId)).toEqual([id]);
+
+    await embedder(now.provider, store)({ documentId: id }, attempt());
+    expect(await documentRow(id)).toMatchObject({
+      status: "READY",
+      embeddingSpace: now.provider.spaceId,
+    });
+    // Every chunk re-embedded with the new model; the old vectors are gone.
+    expect(now.sent).toHaveLength(3);
+    expect((await store.listByDocument(id)).map((key) => key.embeddingSpace)).toEqual(
+      Array(3).fill(now.provider.spaceId),
+    );
+    // Nothing more to do on the next sweep.
+    await clearJobs(db);
+    expect(
+      await sweepUnfinishedDocuments(db, queue, RECOVERY_SWEEP, new Date(), {
+        embed: true,
+        embeddingSpace: now.provider.spaceId,
+      }),
+    ).toBe(0);
+  });
+});
 
 describe("the pipeline through the real queue", () => {
   it("takes an upload to READY, with the SQLite store, and a delete removes the vectors", async () => {

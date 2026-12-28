@@ -128,6 +128,8 @@ if (queueStarted && shuttingDown) {
     logger,
     intervalMs: SWEEP_INTERVAL_MS,
     embed: provider !== undefined,
+    // Documents embedded with another model are re-embedded automatically.
+    embeddingSpace: provider?.spaceId,
   });
   stopOrphanSweep = startOrphanSweep({ db, store, logger, intervalMs: ORPHAN_SWEEP_INTERVAL_MS });
   logger.info(

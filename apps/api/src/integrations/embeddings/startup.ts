@@ -3,6 +3,7 @@ import type { Logger } from "pino";
 import { embeddingConfigFromEnv, type Env } from "../../config/env";
 import { chunkSizeWarning } from "./config";
 import { createEmbeddingProvider } from "./create-embedding-provider";
+import { reportOllamaStatus } from "./ollama-status";
 
 /**
  * Builds the configured embedding provider (no network call) and reports
@@ -14,7 +15,7 @@ export function setUpEmbeddingProvider(env: Env, logger: Logger): EmbeddingProvi
   const config = embeddingConfigFromEnv(env);
   if (!config) {
     logger.warn(
-      "no embedding provider configured (EMBEDDING_PROVIDER): documents stop at 'Text extracted' until one is",
+      "embedding is off (EMBEDDING_PROVIDER=none): documents stop at 'Text extracted' until a provider is set",
     );
     return undefined;
   }
@@ -24,12 +25,18 @@ export function setUpEmbeddingProvider(env: Env, logger: Logger): EmbeddingProvi
       provider: config.provider,
       model: config.model,
       dimensions: config.dimensions,
+      ...(config.contextLength !== undefined && { contextLength: config.contextLength }),
       endpoint: new URL(config.baseUrl).host,
       embeddingSpace: provider.spaceId,
     },
     "embedding provider configured",
   );
-  const warning = chunkSizeWarning(config, env.CHUNK_SIZE);
-  if (warning) logger.warn({ chunkSize: env.CHUNK_SIZE, model: config.model }, warning);
+  if (config.provider === "ollama") {
+    // CHUNK_SIZE against the context was checked at load (an error there).
+    void reportOllamaStatus(config, logger);
+  } else {
+    const warning = chunkSizeWarning(config, env.CHUNK_SIZE);
+    if (warning) logger.warn({ chunkSize: env.CHUNK_SIZE, model: config.model }, warning);
+  }
   return provider;
 }

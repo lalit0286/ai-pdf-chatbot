@@ -35,4 +35,10 @@ export const EMBEDDING_FAILURE_MESSAGES = {
     "Some passages were too long for the embedding model. Retry to split the text again with the current settings.",
   gaveUp: "Embedding failed several times. Please try again later.",
   noChunks: "No text passages were found to embed. Retry to extract the text again.",
+  ollamaUnavailable:
+    "Ollama, which embeds documents on this computer, could not be reached. Start Ollama, then retry: the passages embedded so far are kept.",
 } as const;
+
+/** The embedding model is not downloaded into the local Ollama. */
+export const modelNotDownloadedMessage = (model: string) =>
+  `The embedding model isn't downloaded. Run "ollama pull ${model}" on this computer, then retry.`;

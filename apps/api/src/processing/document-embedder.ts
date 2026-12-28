@@ -17,7 +17,7 @@ import {
 } from "@pdf-chat/database";
 import type { Logger } from "pino";
 import { isLastAttempt, type DocumentJobHandler, type JobAttempt } from "../jobs/job-queue";
-import { EMBEDDING_FAILURE_MESSAGES } from "./failure-messages";
+import { EMBEDDING_FAILURE_MESSAGES, modelNotDownloadedMessage } from "./failure-messages";
 import { describeError } from "./safe-error";
 
 /**
@@ -192,7 +192,7 @@ export function createDocumentEmbedder(deps: DocumentEmbedderDeps): DocumentJobH
     stats: RunStats,
   ): Promise<void> {
     const context = { ...stats, error: describeError(error) };
-    const permanent = permanentFailure(error);
+    const permanent = permanentFailure(error, provider);
     if (permanent) {
       log.warn({ ...context, kind: kindOf(error) }, "embedding failed");
       await markEmbeddingFailed(db, documentId, permanent.message, {
@@ -213,7 +213,17 @@ export function createDocumentEmbedder(deps: DocumentEmbedderDeps): DocumentJobH
         throw new Error(`temporary embedding failure: ${kindOf(error)}`);
       }
       log.error(context, "embedding failed, no retries left");
-      await markEmbeddingFailed(db, documentId, EMBEDDING_FAILURE_MESSAGES.unavailable);
+      const unreachableOllama =
+        provider.info.provider === "ollama" &&
+        error instanceof EmbeddingError &&
+        (error.kind === "network" || error.kind === "timeout");
+      await markEmbeddingFailed(
+        db,
+        documentId,
+        unreachableOllama
+          ? EMBEDDING_FAILURE_MESSAGES.ollamaUnavailable
+          : EMBEDDING_FAILURE_MESSAGES.unavailable,
+      );
       return;
     }
     log.warn({ ...context, kind: kindOf(error) }, "embedding failed, will retry");
@@ -229,9 +239,14 @@ function kindOf(error: unknown): string {
 }
 
 /** Failures that would happen again on retry: the document is marked FAILED. */
-function permanentFailure(error: unknown): { message: string; dropChunks: boolean } | undefined {
+function permanentFailure(
+  error: unknown,
+  provider: EmbeddingProvider,
+): { message: string; dropChunks: boolean } | undefined {
   if (error instanceof EmbeddingError && !error.temporary) {
     switch (error.kind) {
+      case "model_not_found":
+        return { message: modelNotDownloadedMessage(provider.info.model), dropChunks: false };
       case "quota_exhausted":
         return { message: EMBEDDING_FAILURE_MESSAGES.quota, dropChunks: false };
       case "input_too_long":

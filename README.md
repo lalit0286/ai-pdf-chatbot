@@ -613,11 +613,23 @@ All in `apps/api/src/integrations/embeddings`. Each adapter only speaks its prov
 
 | `EMBEDDING_PROVIDER` | Covers                                                                                                                                                                                                                           | Key                           | Default model                           |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- | --------------------------------------- |
+| `ollama` (default)   | Ollama **on this computer**, through its own API (`POST /api/embed`). Refuses a non-local address and Ollama cloud models, so no text leaves the machine                                                                         | none                          | `qwen3-embedding:0.6b`, 1024            |
 | `gemini`             | Google's Gemini API (`models.batchEmbedContents`)                                                                                                                                                                                | required                      | `gemini-embedding-2`, 768 dimensions    |
 | `openai-compatible`  | OpenAI, and any server with an OpenAI-style `/v1/embeddings`: Ollama, LM Studio, vLLM                                                                                                                                            | OpenAI: required. Local: none | OpenAI's `text-embedding-3-small`, 1536 |
+| `none`               | Embedding off: documents stop at **Text extracted**                                                                                                                                                                              | none                          | (none)                                  |
 | `fake`               | **Automated tests only.** Hashes words into a vector: no understanding of meaning ("car" and "automobile" are unrelated; "good" and "not good" are close). Refused unless `NODE_ENV=test`, at startup and again when building it | none                          | `fake-lexical-v1`, 64                   |
 
-**Why `gemini-embedding-2` is the default.** It is Google's current stable embedding model (April 2026). `gemini-embedding-001` is due to shut down in May 2028, and `text-embedding-004` has already gone. Its 8,192-token input holds a 1,000-character chunk many times over. Its smaller sizes are normalized by the API, and the free tier lets you learn without paying. It is also the only provider here that can be told _not_ to truncate (`autoTruncate: false`), so an over-long text fails instead of being quietly cut. The trade-offs: on the free tier Google may use your text to improve its products ([below](#what-leaves-your-machine)), and on the paid tier it costs 10 times as much as OpenAI's text-embedding-3-small. For private documents, use the [local setup](#setup-b-ollama-free-and-local) instead.
+**Why Ollama with `qwen3-embedding:0.6b` is the default.** Everything stays on this computer: no key, no account, no cost per token. The model card ([Hugging Face](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B), checked 28 December 2026) gives 1024 dimensions ("user-defined output dimensions ranging from 32 to 1024"), a 32K context, more than 100 languages, and one rule: queries get an instruction, documents don't. Ollama's download is 639 MB. Hosted providers (`gemini`, `openai-compatible`) still work, but then your text goes to that company ([below](#what-leaves-your-machine)).
+
+**How the Ollama adapter keeps text whole and local** (`ollama.ts`, following [Ollama's API docs](https://docs.ollama.com/api/embed)):
+
+- **No silent truncation.** `/api/embed` cuts inputs that exceed the context window by default. The adapter sends `truncate: false`, so Ollama "returns an error" instead, and the document fails with "Some passages were too long…" rather than being embedded from a shortened text. The client also checks each chunk's estimated length before sending anything. Ollama's OpenAI-compatible `/v1/embeddings` has neither switch ("The OpenAI API does not have a way of setting the context size"), which is why the native API is used.
+- **Context length.** Every request sets `options.num_ctx` to `EMBEDDING_CONTEXT_LENGTH` (default 8,192 tokens, at most the model's 32,768). Startup refuses a `CHUNK_SIZE` that would not fit and prints the context length that would. With the default 1,000-character chunks, even Hindi or Chinese text (about one token per character) fits several times over.
+- **The query instruction.** Questions are sent as `Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:<question>`, the model card's own wording; passages are sent as they are. The instruction's exact text is fingerprinted into the [embedding space id](#embedding-spaces) (`input=qwen3-instruct-v1~<hash>`), so editing it re-embeds every document instead of mixing two wordings.
+- **Local defaults.** One request at a time, 8 chunks per request, 180 seconds per request: the first request also loads the model into memory.
+- **Ollama not running** is a temporary failure: the job waits and retries with backoff, and the worker logs "Ollama is not running at localhost:11434. Start the Ollama app or run `ollama serve`." If it stays down for all retries (about 2.5 hours), the document fails with "Ollama … could not be reached. Start Ollama, then retry", keeping what was already embedded.
+- **Model not downloaded:** Ollama answers 404 "model '…' not found". The document fails at once with `Run "ollama pull qwen3-embedding:0.6b" on this computer, then retry`. The worker checks at startup too (`GET /api/tags`, no text sent) and logs the same command. After pulling, `pnpm vectors:reindex --all --apply` re-queues every document at once.
+- **Another model before?** Ready documents embedded in a different space (another provider, model, dimensions or instruction) are sent back to embedding automatically by the worker's recovery sweep (every 2 minutes). Meanwhile they show **Needs reindexing** and are never searched with the wrong model.
 
 **Known models.** The app knows each one's dimensions, input limit and formatting (`catalog.ts`, with links to their docs, checked 27 December 2026):
 
@@ -647,26 +659,21 @@ Any other model works through `openai-compatible` if you give `EMBEDDING_DIMENSI
 
 The key is read only by the API process, sent only in the `x-goog-api-key` header (never in a URL), redacted from logs, and replaced in any error message that quotes it. `.env` is git-ignored.
 
-### Setup B: Ollama (free and local)
+### Setup B: Ollama (the default: free and local)
 
 1. Install Ollama from https://ollama.com/download (on macOS, the app or `brew install ollama`). The app starts the server; otherwise run `ollama serve`.
-2. Download a model (EmbeddingGemma needs Ollama 0.11.10 or later):
+2. Download the model (about 640 MB):
    ```bash
-   ollama pull embeddinggemma
+   ollama pull qwen3-embedding:0.6b
    ```
-3. Check that it answers:
+3. Check that it answers (this sends the word "hello" to your own computer only):
    ```bash
-   curl http://localhost:11434/v1/embeddings -d '{"model":"embeddinggemma","input":["hello"]}'
+   curl http://localhost:11434/api/embed -d '{"model":"qwen3-embedding:0.6b","input":["hello"],"truncate":false}'
    ```
-4. Add to the root `.env`:
-   ```bash
-   EMBEDDING_PROVIDER=openai-compatible
-   EMBEDDING_BASE_URL=http://localhost:11434/v1
-   EMBEDDING_MODEL=embeddinggemma
-   ```
+4. Nothing to add to `.env`: Ollama on `localhost:11434` with this model is the default.
 5. Run `pnpm embed:compare`.
 
-No key is needed. EmbeddingGemma's 2,048-token limit fits the default 1,000-character chunks, even in Hindi (see [token counting](#token-counting)). For larger chunks, `bge-m3` takes 8,192 tokens.
+To use another local model, set `EMBEDDING_MODEL` (for example `bge-m3` or `embeddinggemma`); its known limits and prefixes apply. Ollama cloud models (`…:cloud`, `…-cloud`) are refused, because they run on ollama.com.
 
 ### What leaves your machine
 
@@ -739,20 +746,21 @@ The chunks themselves are still measured in **characters** (`CHUNK_SIZE`). At st
 
 ### Embedding settings
 
-| Variable                     | Default                                         | Notes                                                             |
-| ---------------------------- | ----------------------------------------------- | ----------------------------------------------------------------- |
-| `EMBEDDING_PROVIDER`         | none                                            | `gemini`, `openai-compatible`, or `fake` (tests only)             |
-| `EMBEDDING_API_KEY`          | none                                            | Required for Gemini and OpenAI; not for local servers             |
-| `EMBEDDING_MODEL`            | `gemini-embedding-2` / `text-embedding-3-small` | Required for compatible servers other than OpenAI                 |
-| `EMBEDDING_DIMENSIONS`       | the model's default                             | Within the model's range; required for unknown models             |
-| `EMBEDDING_BASE_URL`         | Gemini's or OpenAI's API                        | Ollama: `http://localhost:11434/v1`                               |
-| `EMBEDDING_MAX_INPUT_TOKENS` | the model's limit                               | May only lower a known model's limit; required for unknown models |
-| `EMBEDDING_BATCH_SIZE`       | 100, or the model's maximum if lower            | Gemini at most 100, OpenAI 2,048                                  |
-| `EMBEDDING_CONCURRENCY`      | 2                                               | 1 to 16                                                           |
-| `EMBEDDING_TIMEOUT_MS`       | 30000                                           | 1,000 to 600,000                                                  |
-| `EMBEDDING_MAX_RETRIES`      | 4                                               | 0 to 10                                                           |
+| Variable                     | Default                                        | Notes                                                                         |
+| ---------------------------- | ---------------------------------------------- | ----------------------------------------------------------------------------- |
+| `EMBEDDING_PROVIDER`         | `ollama`                                       | `ollama`, `gemini`, `openai-compatible`, `none` (off), or `fake` (tests only) |
+| `EMBEDDING_API_KEY`          | none                                           | Required for Gemini and OpenAI; refused for Ollama                            |
+| `EMBEDDING_MODEL`            | `qwen3-embedding:0.6b` (Ollama)                | Gemini: `gemini-embedding-2`; OpenAI: `text-embedding-3-small`                |
+| `EMBEDDING_DIMENSIONS`       | the model's default                            | Within the model's range (32 to 1024 for Qwen3); required for unknown models  |
+| `EMBEDDING_BASE_URL`         | `http://localhost:11434` for Ollama            | Ollama must be on this computer; not its `/v1` address                        |
+| `EMBEDDING_CONTEXT_LENGTH`   | 8192 (Ollama only)                             | `num_ctx` per request, up to the model's 32,768; must fit `CHUNK_SIZE`        |
+| `EMBEDDING_MAX_INPUT_TOKENS` | the model's limit (Ollama: the context length) | May only lower it; required for unknown models                                |
+| `EMBEDDING_BATCH_SIZE`       | 8 for Ollama, 100 for hosted                   | Gemini at most 100, OpenAI 2,048                                              |
+| `EMBEDDING_CONCURRENCY`      | 1 for Ollama, 2 for hosted                     | 1 to 16                                                                       |
+| `EMBEDDING_TIMEOUT_MS`       | 180000 for Ollama, 30000 for hosted            | 1,000 to 600,000                                                              |
+| `EMBEDDING_MAX_RETRIES`      | 4                                              | 0 to 10                                                                       |
 
-All are optional: without `EMBEDDING_PROVIDER`, the worker still extracts documents but leaves them at **Text extracted**, and embeds them once a provider is configured (the recovery sweep queues them). Once `EMBEDDING_PROVIDER` is set, the API and the worker validate them at startup, require only what that provider needs, and list every problem without echoing any value. An empty value (`EMBEDDING_MODEL=`) counts as unset. Phase 7 will make a provider required.
+All are optional: with nothing set, Ollama on this computer embeds with `qwen3-embedding:0.6b`. `EMBEDDING_PROVIDER=none` turns embedding off: the worker still extracts documents but leaves them at **Text extracted**, and embeds them once a provider is set (the recovery sweep queues them). The API and the worker validate these at startup, require only what the provider needs, and list every problem without echoing any value. An empty value (`EMBEDDING_MODEL=`) counts as unset.
 
 ### The learning tools
 
@@ -885,7 +893,7 @@ The worker's `embed-document` job ([`document-embedder.ts`](apps/api/src/process
 | Bad key, bad request, invalid response              | `FAILED`: "a configuration problem on the server"                                                         |
 | Worker crashes every time                           | After 12 runs without progress, `FAILED`                                                                  |
 
-Free tiers: one document is embedded at a time per worker. Attempts count runs since the last progress, so a large document that a per-minute limit slows down is not failed while it keeps moving. The recovery sweep also queues documents left at `EXTRACTED` by earlier phases (or while no provider was configured) once the worker has a provider.
+One document is embedded at a time per worker. Attempts count runs since the last progress, so a large document that keeps hitting temporary failures (a busy laptop, a provider's rate limit) is not failed while it keeps moving. The recovery sweep also queues documents left at `EXTRACTED` by earlier phases (or while no provider was configured) once the worker has a provider.
 
 ### Keeping PostgreSQL and the vector store consistent
 
@@ -938,6 +946,7 @@ All of these use the fake embedding provider: offline, no key.
 
 ### Known gaps
 
+- **Ollama's over-long-input error** with `truncate: false` is documented ("returns an error") but its status code and wording are not. Ollama 0.40.26 answers `400 {"error":"the input length exceeds the context length"}` (checked on 2026-12-28; with truncation left on, the same input came back 200 OK cut to 511 tokens). The adapter recognizes the error by its message at any status, in case a later version changes it, and the client's own length check usually stops such a chunk before sending.
 - **Not tried with a real embedding provider** during Phase 7: no key or local model was available. The pipeline, commands and search tool ran only with the fake provider in tests. Scores from the fake provider mean nothing (it hashes words).
 - The local store is exact and single-machine (above). There is no ANN index.
 - The web app has no search yet (Phase 8). Reindexing is an operator command, not a button.
