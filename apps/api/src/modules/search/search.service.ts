@@ -28,17 +28,22 @@ export interface SearchServiceDependencies {
   now?: () => number;
 }
 
+export interface SearchOptions {
+  signal?: CancellationSignal;
+  /**
+   * At most this many tokens of passage text, below the configured
+   * RETRIEVAL_MAX_CONTEXT_TOKENS: what still fits a model's prompt.
+   */
+  maxContextTokens?: number;
+}
+
 export interface SearchService {
   /**
    * Finds the passages of the user's documents closest to the question.
    * Throws AppError for what the user should see; rethrows a cancellation
    * when `signal` aborted (the client went away).
    */
-  search(
-    userId: string,
-    request: SearchRequest,
-    signal?: CancellationSignal,
-  ): Promise<SearchResponse>;
+  search(userId: string, request: SearchRequest, options?: SearchOptions): Promise<SearchResponse>;
 }
 
 export const SEARCH_MESSAGES = {
@@ -98,7 +103,7 @@ export function createSearchService({
   now = () => performance.now(),
 }: SearchServiceDependencies): SearchService {
   return {
-    async search(userId, request, signal) {
+    async search(userId, request, { signal, maxContextTokens } = {}) {
       if (!provider || !store) throw new AppError("SERVICE_UNAVAILABLE", SEARCH_MESSAGES.off);
       const start = now();
 
@@ -146,7 +151,10 @@ export function createSearchService({
             documentIds: searchable,
             topK: request.topK ?? settings.topK,
             minScore: settings.minScore,
-            maxContextTokens: settings.maxContextTokens,
+            maxContextTokens: Math.max(
+              1,
+              Math.min(settings.maxContextTokens, maxContextTokens ?? Infinity),
+            ),
             ...(signal && { signal }),
           },
         );

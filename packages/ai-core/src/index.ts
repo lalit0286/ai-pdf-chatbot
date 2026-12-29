@@ -10,9 +10,10 @@
  *   embeddings/  Phase 6      EmbeddingProvider interface, vector maths, embedding
  *                             spaces, batching and response validation
  *   vector-store/ Phase 7     VectorStore interface, shared validation and scoring
- *   interfaces/  Phases 8-9   LLMProvider
  *   retrieval/   Phase 8      question -> relevant chunks -> passages within a budget
- *   prompts/     Phases 8-9   prompt templates
+ *   llm/         Phase 9      LLMProvider interface (streamed generation) and its errors
+ *   prompts/     Phase 9      the answer prompt and its token budget
+ *   answers/     Phase 9      passages -> streamed answer with citations
  */
 export { cleanText } from "./text/clean";
 export {
@@ -116,3 +117,32 @@ export {
   type RetrievalResult,
   type RetrievalSettings,
 } from "./retrieval/retrieve";
+export {
+  LLMError,
+  type ChatMessage,
+  type FinishReason,
+  type GenerateOptions,
+  type GenerationEvent,
+  type GenerationUsage,
+  type LLMErrorKind,
+  type LLMModelInfo,
+  type LLMProvider,
+} from "./llm/provider";
+export {
+  ANSWER_PROMPT_VERSION,
+  ANSWER_SYSTEM_PROMPT,
+  buildAnswerMessages,
+  NOT_FOUND_ANSWER,
+  PASSAGE_OVERHEAD_TOKENS,
+  passageTokenBudget,
+  type PromptBudgetInput,
+  type PromptPassage,
+} from "./prompts/answer-prompt";
+export {
+  generateAnswer,
+  isNotFoundAnswer,
+  type AnswerDone,
+  type AnswerEvent,
+  type AnswerOutcome,
+  type AnswerRequest,
+} from "./answers/answer";

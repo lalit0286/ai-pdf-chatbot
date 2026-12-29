@@ -11,8 +11,15 @@ export type OllamaStatus =
  * For startup messages only; the embedding job handles the same cases itself.
  */
 export async function checkOllama(
-  config: Pick<EmbeddingConfig, "baseUrl" | "model">,
-  { timeoutMs = 3000 }: { timeoutMs?: number } = {},
+  config: { baseUrl: string; model: string },
+  {
+    timeoutMs = 3000,
+    meanwhile = "Documents wait at Text extracted / Embedding and are retried automatically.",
+  }: {
+    timeoutMs?: number;
+    /** What happens until it is running, for the message. */
+    meanwhile?: string;
+  } = {},
 ): Promise<OllamaStatus> {
   const host = new URL(config.baseUrl).host;
   let names: string[];
@@ -28,9 +35,7 @@ export async function checkOllama(
   } catch {
     return {
       state: "not_running",
-      message:
-        `Ollama is not running at ${host}. Start the Ollama app or run \`ollama serve\`. ` +
-        "Documents wait at Text extracted / Embedding and are retried automatically.",
+      message: `Ollama is not running at ${host}. Start the Ollama app or run \`ollama serve\`. ${meanwhile}`,
     };
   }
   const wanted = config.model.includes(":") ? config.model : `${config.model}:latest`;

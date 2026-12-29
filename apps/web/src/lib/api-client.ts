@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import { getAccessToken, refreshSession } from "./auth/session";
-import { ApiError, sendBlobRequest, sendRequest } from "./http";
+import { ApiError, sendBlobRequest, sendRequest, sendStreamRequest } from "./http";
 
 export { ApiError } from "./http";
 
@@ -50,4 +50,12 @@ export function apiRequest<T>(
  */
 export function apiBlob(path: string, init?: RequestInit): Promise<Blob> {
   return withAuthRetry((token) => sendBlobRequest(path, withToken(init, token)));
+}
+
+/**
+ * Opens a streamed response as the signed-in user. A 401 refreshes the token
+ * and retries before anything is read; the stream itself is never retried.
+ */
+export function apiStream(path: string, init?: RequestInit): Promise<Response> {
+  return withAuthRetry((token) => sendStreamRequest(path, withToken(init, token)));
 }

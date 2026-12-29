@@ -132,3 +132,22 @@ export function searchRateLimit(
     },
   });
 }
+
+/**
+ * Answers per signed-in user, on top of the general per-IP limit. Each one
+ * runs the language model, the slowest thing this app does.
+ */
+export function answerRateLimit(
+  env: Pick<Env, "ANSWER_RATE_LIMIT_MAX" | "ANSWER_RATE_LIMIT_WINDOW_MS">,
+) {
+  return rateLimit({
+    windowMs: env.ANSWER_RATE_LIMIT_WINDOW_MS,
+    limit: env.ANSWER_RATE_LIMIT_MAX,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    keyGenerator: (req) => `answer:${currentUserId(req)}`,
+    handler: (_req, _res, next) => {
+      next(limited("Too many questions. Please wait a moment and try again.")());
+    },
+  });
+}

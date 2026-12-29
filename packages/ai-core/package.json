@@ -11,6 +11,9 @@
     "typecheck": "tsc",
     "test": "vitest run"
   },
+  "dependencies": {
+    "@pdf-chat/shared": "workspace:*"
+  },
   "devDependencies": {
     "eslint": "catalog:",
     "typescript": "catalog:",

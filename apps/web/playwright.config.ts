@@ -58,6 +58,9 @@ const backendEnv = {
   // Phase 8: the fake provider has no measured minimum score; this one
   // separates its shared-word matches from unrelated questions.
   RETRIEVAL_MIN_SCORE: String(E2E_MIN_SCORE),
+  // Phase 9: the fake answer model (offline, tests only): it quotes the
+  // best-matching passage and cites it.
+  LLM_PROVIDER: "fake",
 };
 
 export default defineConfig({
@@ -95,6 +98,7 @@ export default defineConfig({
         REFRESH_RATE_LIMIT_MAX: "1000",
         UPLOAD_RATE_LIMIT_MAX: "1000",
         SEARCH_RATE_LIMIT_MAX: "1000",
+        ANSWER_RATE_LIMIT_MAX: "1000",
         USER_STORAGE_QUOTA_BYTES: String(20 * E2E_UPLOAD_MAX_BYTES),
       },
     },

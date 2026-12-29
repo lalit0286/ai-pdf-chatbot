@@ -4,6 +4,7 @@ import { createApp } from "./app";
 import { embeddingConfigFromEnv, loadEnv, type Env } from "./config/env";
 import { createLogger } from "./config/logger";
 import { setUpEmbeddingProvider } from "./integrations/embeddings/startup";
+import { setUpLLMProvider } from "./integrations/llm/startup";
 import { openVectorStore } from "./integrations/vector-store/startup";
 import { PgBossJobQueue } from "./jobs/pg-boss-queue";
 import { startQueueInBackground } from "./jobs/start-queue";
@@ -48,6 +49,8 @@ const store = await openVectorStore(env, logger).catch((error: unknown) => {
   process.exit(1);
 });
 reportRetrievalSettings(env, embeddingConfigFromEnv(env), logger);
+// The answer model (Phase 9): only the API uses it, for POST /api/answer.
+const llm = setUpLLMProvider(env, logger);
 const queue = new PgBossJobQueue({ connectionString: env.DATABASE_URL, logger, role: "api" });
 const stopQueueStart = startQueueInBackground(queue, logger);
 const server = createServer(
@@ -59,6 +62,7 @@ const server = createServer(
     queue,
     embeddingSpace,
     retrieval: { provider, store },
+    llm,
   }),
 );
 const stopTokenCleanup = startTokenCleanup({ db, logger });

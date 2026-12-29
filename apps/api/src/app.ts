@@ -1,16 +1,18 @@
-import type { EmbeddingProvider, VectorStore } from "@pdf-chat/ai-core";
+import type { EmbeddingProvider, LLMProvider, VectorStore } from "@pdf-chat/ai-core";
 import type { DatabaseClient } from "@pdf-chat/database";
 import cors from "cors";
 import express, { type Express } from "express";
 import helmet from "helmet";
 import type { Logger } from "pino";
-import { embeddingConfigFromEnv, type Env } from "./config/env";
+import { embeddingConfigFromEnv, llmConfigFromEnv, type Env } from "./config/env";
 import type { JobEnqueuer } from "./jobs/job-queue";
 import type { FileStorage } from "./storage/file-storage";
 import { errorHandler, notFoundHandler } from "./middleware/error-handler";
 import { generalRateLimit } from "./middleware/rate-limit";
 import { requestLogger } from "./middleware/request-logger";
 import { createAccessTokens } from "./modules/auth/access-tokens";
+import { answerRouter } from "./modules/answer/answer.routes";
+import { createAnswerService, DEFAULT_ESTIMATE_MARGIN } from "./modules/answer/answer.service";
 import { authRouter } from "./modules/auth/auth.routes";
 import { createAuthService } from "./modules/auth/auth.service";
 import { createRefreshCookie } from "./modules/auth/refresh-tokens";
@@ -35,6 +37,8 @@ export interface AppDependencies {
    * is searched. Without it (or without a provider), searches answer 503.
    */
   retrieval?: { provider: EmbeddingProvider | undefined; store: VectorStore } | undefined;
+  /** The answer model for POST /api/answer. Without it, answering answers 503. */
+  llm?: LLMProvider | undefined;
 }
 
 /**
@@ -49,6 +53,7 @@ export function createApp({
   queue,
   embeddingSpace,
   retrieval,
+  llm,
 }: AppDependencies): Express {
   const app = express();
   app.set("trust proxy", env.TRUST_PROXY_HOPS);
@@ -97,17 +102,30 @@ export function createApp({
     }),
   );
 
+  const retrievalSettings = resolveRetrievalSettings(env, embeddingConfigFromEnv(env));
+  const search = createSearchService({
+    db,
+    provider: retrieval?.provider,
+    store: retrieval?.store,
+    settings: retrievalSettings,
+    logger,
+  });
+  app.use("/api/search", searchRouter({ env, accessTokens, search }));
   app.use(
-    "/api/search",
-    searchRouter({
+    "/api/answer",
+    answerRouter({
       env,
       accessTokens,
-      search: createSearchService({
-        db,
-        provider: retrieval?.provider,
-        store: retrieval?.store,
-        settings: resolveRetrievalSettings(env, embeddingConfigFromEnv(env)),
-        logger,
+      logger,
+      model: llm?.info.model,
+      answers: createAnswerService({
+        search,
+        llm,
+        settings: {
+          maxOutputTokens: llmConfigFromEnv(env)?.maxOutputTokens ?? 1024,
+          topK: retrievalSettings.topK,
+          estimateMargin: DEFAULT_ESTIMATE_MARGIN,
+        },
       }),
     }),
   );

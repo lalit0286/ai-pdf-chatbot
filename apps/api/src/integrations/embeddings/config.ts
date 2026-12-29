@@ -99,7 +99,8 @@ export interface ConfigIssue {
   message: string;
 }
 
-const isLoopback = (url: URL) =>
+/** localhost, 127.0.0.1, [::1] or *.localhost: this computer. */
+export const isLoopback = (url: URL) =>
   ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) || url.hostname.endsWith(".localhost");
 
 /**

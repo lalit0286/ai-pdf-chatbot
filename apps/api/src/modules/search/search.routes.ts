@@ -34,7 +34,7 @@ export function searchRouter({ env, search, accessTokens }: SearchRouterOptions)
     };
     res.on("close", onClose);
     try {
-      res.json(await search.search(currentUserId(req), body, cancel.signal));
+      res.json(await search.search(currentUserId(req), body, { signal: cancel.signal }));
     } catch (error) {
       if (cancel.signal.aborted) return;
       throw error;

@@ -12,6 +12,7 @@ import {
   type EmbeddingConfig,
 } from "../integrations/embeddings/config";
 import { vectorStoreEnvShape, vectorStoreIssues } from "../integrations/vector-store/config";
+import { llmEnvShape, resolveLLMConfig, type LLMConfig } from "../integrations/llm/config";
 import { retrievalEnvShape } from "../modules/search/search-config";
 
 /**
@@ -136,6 +137,9 @@ const envSchema = z.object({
 
   // Retrieval and search (Phase 8). See modules/search/search-config.ts.
   ...retrievalEnvShape,
+
+  // The answer model (Phase 9). See integrations/llm/config.ts.
+  ...llmEnvShape,
 });
 
 const checkedEnvSchema = envSchema.superRefine((env, ctx) => {
@@ -169,6 +173,7 @@ const checkedEnvSchema = envSchema.superRefine((env, ctx) => {
     ...embedding.issues,
     ...(chunkFit ? [chunkFit] : []),
     ...vectorStoreIssues(env),
+    ...resolveLLMConfig(env).issues,
   ]) {
     ctx.addIssue({ code: "custom", path: [path], message });
   }
@@ -186,6 +191,11 @@ export type Env = z.infer<typeof envSchema>;
 /** The embedding provider's settings, or undefined when none is configured (allowed in Phase 6). */
 export function embeddingConfigFromEnv(env: Env): EmbeddingConfig | undefined {
   return resolveEmbeddingConfig(env).config;
+}
+
+/** The answer model's settings, or undefined when answers are off (LLM_PROVIDER=none). */
+export function llmConfigFromEnv(env: Env): LLMConfig | undefined {
+  return resolveLLMConfig(env).config;
 }
 
 /** Parses configuration once at startup, reporting every problem at the same time. */

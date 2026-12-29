@@ -61,3 +61,13 @@ export function jsonBody(value: unknown): RequestInit {
     body: JSON.stringify(value),
   };
 }
+
+/**
+ * A request whose successful response is read as a stream (Server-Sent
+ * Events). Errors before the stream starts are ordinary JSON errors.
+ */
+export async function sendStreamRequest(path: string, init?: RequestInit): Promise<Response> {
+  const res = await fetch(apiUrl(path), init);
+  if (!res.ok) throw errorFromResponse(res.status, await res.json().catch(() => undefined));
+  return res;
+}

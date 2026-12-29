@@ -23,7 +23,8 @@
     "vectors:search": "tsx --env-file-if-exists=../../.env src/scripts/vectors-search.ts",
     "vectors:reindex": "tsx --env-file-if-exists=../../.env src/scripts/vectors-reindex.ts",
     "vectors:check": "tsx --env-file-if-exists=../../.env src/scripts/vectors-check.ts",
-    "retrieval:calibrate": "tsx --env-file-if-exists=../../.env src/scripts/retrieval-calibrate.ts"
+    "retrieval:calibrate": "tsx --env-file-if-exists=../../.env src/scripts/retrieval-calibrate.ts",
+    "answer:evaluate": "tsx --env-file-if-exists=../../.env src/scripts/answer-evaluate.ts"
   },
   "dependencies": {
     "@pdf-chat/ai-core": "workspace:*",
